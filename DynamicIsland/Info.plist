@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>NotchXP needs screen recording permission to capture screenshots for the AI assistant feature.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>NotchXP needs microphone access to transcribe your voice into prompts.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>NotchXP uses speech recognition to convert your voice to text.</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMessage</key>
+			<string>captureSelectedText</string>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Save to NotchXP</string>
+			</dict>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.utf8-plain-text</string>
+			</array>
+			<key>NSReturnTypes</key>
+			<array/>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict/>
+	</array>
+</dict>
+</plist>

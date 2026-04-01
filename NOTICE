@@ -1,0 +1,11 @@
+NotchXP (DynamicIsland) - NOTICE
+
+This project includes software derived from upstream open-source work,
+including:
+- Atoll (https://github.com/Ebullioscopic/Atoll)
+- boring.notch (https://github.com/TheBoredTeam/boring.notch)
+
+NotchXP is distributed under the GNU General Public License v3.0.
+Upstream-attributed files retain their copyright and license notices.
+
+See the LICENSE file for the full GPL v3 text.
