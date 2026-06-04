@@ -1,0 +1,3 @@
+import AtollExtensionKit
+
+typealias ExtensionLiveActivityDescriptor = AtollLiveActivityDescriptor

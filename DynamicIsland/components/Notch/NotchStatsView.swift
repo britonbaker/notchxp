@@ -418,14 +418,6 @@ struct NotchStatsView: View {
         let newState = anyPopoverOpen
         if vm.isStatsPopoverActive != newState {
             vm.isStatsPopoverActive = newState
-            #if DEBUG
-            print("📊 Stats popover state updated: \(newState)")
-            print("   CPU open=\(showingCPUPopover)")
-            print("   Memory open=\(showingMemoryPopover)")
-            print("   GPU open=\(showingGPUPopover)")
-            print("   Network open=\(showingNetworkPopover)")
-            print("   Disk open=\(showingDiskPopover)")
-            #endif
         }
     }
 }

@@ -30,13 +30,9 @@ struct NotchHomeView: View {
     @ObservedObject var coordinator = DynamicIslandViewCoordinator.shared
 
     var body: some View {
-        Group {
-            if !coordinator.firstLaunch {
-                PromptManagerView()
-            }
-        }
-        .transition(.opacity.combined(with: .blurReplace))
-        .blur(radius: vm.notchState == .closed ? 30 : 0)
+        PromptManagerView()
+            .transition(.opacity.combined(with: .blurReplace))
+            .blur(radius: vm.notchState == .closed ? 30 : 0)
     }
 }
 

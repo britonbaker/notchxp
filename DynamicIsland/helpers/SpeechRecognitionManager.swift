@@ -6,6 +6,7 @@ class SpeechRecognitionManager: ObservableObject {
     @Published var isListening = false
     @Published var liveTranscription = ""
     @Published var errorMessage: String?
+    @Published var audioLevel: CGFloat = 0
 
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -51,6 +52,7 @@ class SpeechRecognitionManager: ObservableObject {
         isListening = true
         liveTranscription = ""
         errorMessage = nil
+        audioLevel = 0
 
         // Heavy audio engine work off the main thread
         DispatchQueue.global(qos: .userInitiated).async { [weak self, speechRecognizer] in
@@ -72,8 +74,15 @@ class SpeechRecognitionManager: ObservableObject {
                 request.requiresOnDeviceRecognition = true
             }
 
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
                 request.append(buffer)
+
+                guard let self else { return }
+                let level = Self.normalizedAudioLevel(from: buffer)
+                DispatchQueue.main.async {
+                    // Smooth updates so UI-driven reactions feel fluid.
+                    self.audioLevel = (self.audioLevel * 0.72) + (level * 0.28)
+                }
             }
 
             engine.prepare()
@@ -84,6 +93,7 @@ class SpeechRecognitionManager: ObservableObject {
                 DispatchQueue.main.async {
                     self?.errorMessage = "Audio engine failed: \(error.localizedDescription)"
                     self?.isListening = false
+                    self?.audioLevel = 0
                 }
                 return
             }
@@ -119,6 +129,7 @@ class SpeechRecognitionManager: ObservableObject {
     func stopListening() {
         guard isListening else { return }
         isListening = false
+        audioLevel = 0
 
         recognitionTask?.cancel()
         recognitionTask = nil
@@ -130,5 +141,25 @@ class SpeechRecognitionManager: ObservableObject {
             engine.inputNode.removeTap(onBus: 0)
             audioEngine = nil
         }
+    }
+
+    private static func normalizedAudioLevel(from buffer: AVAudioPCMBuffer) -> CGFloat {
+        guard let channelData = buffer.floatChannelData else { return 0 }
+        let channel = channelData[0]
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return 0 }
+
+        var sumSquares: Float = 0
+        for i in 0..<frameCount {
+            let sample = channel[i]
+            sumSquares += sample * sample
+        }
+
+        let rms = sqrt(sumSquares / Float(frameCount))
+        guard rms > 0 else { return 0 }
+
+        let db = 20 * log10(rms)
+        let normalized = (db + 50) / 50
+        return max(0, min(CGFloat(normalized), 1))
     }
 }

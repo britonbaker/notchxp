@@ -1,6 +1,8 @@
 import Defaults
 import SwiftUI
 import UniformTypeIdentifiers
+import AppKit
+import Foundation
 
 // MARK: - AI App Detection
 
@@ -12,6 +14,7 @@ struct AIApp: Identifiable {
 }
 
 private let knownAIApps: [(bundleID: String, name: String, icon: String)] = [
+    ("com.anthropic.claudefordesktop", "Claude", "brain.head.profile"),
     ("com.microsoft.VSCode", "VS Code", "chevron.left.forwardslash.chevron.right"),
     ("com.todesktop.230313mzl4w4u92", "Cursor", "cursorarrow.rays"),
     ("com.apple.dt.Xcode", "Xcode", "hammer"),
@@ -22,52 +25,17 @@ private let knownAIApps: [(bundleID: String, name: String, icon: String)] = [
 ]
 
 private func detectRunningAIApps() -> [AIApp] {
-    let running = NSWorkspace.shared.runningApplications
-    var apps: [AIApp] = []
-    for known in knownAIApps {
-        if let app = running.first(where: { $0.bundleIdentifier == known.bundleID && !$0.isTerminated }) {
-            apps.append(AIApp(id: known.bundleID, name: known.name, icon: known.icon, app: app))
-        }
-    }
-    return apps
-}
-
-// MARK: - Thought Bubble Shape
-
-struct ThoughtBubbleShape: InsettableShape {
-    var cornerRadius: CGFloat = 16
-    var tailOnRight: Bool = true
-    var showTail: Bool = true
-    var insetAmount: CGFloat = 0
-
-    static let bigRadius: CGFloat = 9
-    static let smallRadius: CGFloat = 2.53
-
-    var tailHeight: CGFloat {
-        showTail ? 18 : 0
+    // Multiple running processes can share a bundle ID (helpers, relaunch stubs),
+    // so avoid `uniqueKeysWithValues` which traps on duplicate keys.
+    var runningByBundleID: [String: NSRunningApplication] = [:]
+    for app in NSWorkspace.shared.runningApplications {
+        guard !app.isTerminated, let bundleID = app.bundleIdentifier else { continue }
+        runningByBundleID[bundleID] = app
     }
 
-    func inset(by amount: CGFloat) -> ThoughtBubbleShape {
-        var copy = self
-        copy.insetAmount += amount
-        return copy
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let d = insetAmount
-        let bubbleRect = CGRect(
-            x: rect.minX + d, y: rect.minY + d,
-            width: rect.width - d * 2,
-            height: rect.height - tailHeight - d
-        )
-
-        var bubblePath = Path()
-        bubblePath.addRoundedRect(in: bubbleRect,
-                                  cornerSize: CGSize(width: cornerRadius, height: cornerRadius),
-                                  style: .continuous)
-
-        // Circles are rendered as animated overlays (AnimatedThoughtDots)
-        return bubblePath
+    return knownAIApps.compactMap { known in
+        guard let app = runningByBundleID[known.bundleID] else { return nil }
+        return AIApp(id: known.bundleID, name: known.name, icon: known.icon, app: app)
     }
 }
 
@@ -94,8 +62,8 @@ struct MetaballBubbleShape: Shape, Animatable {
         Slot(dx: -18, dy: -34, radius: 0.5),   // tiny dot hidden inside bubble
         Slot(dx: -18, dy: -34, radius: 11),     // big circle hidden inside bubble
         Slot(dx: -8,  dy: -9,  radius: 9),      // partial overlap
-        Slot(dx: 2,   dy: 2,   radius: 2.53),   // small separated (corner — keep here)
-        Slot(dx: 8,   dy: 6,   radius: 0.5),    // pixel dot further out
+        Slot(dx: 1,   dy: 1,   radius: 1.7),    // softer corner lobe
+        Slot(dx: 6,   dy: 4,   radius: 0.3),    // suppress bright detached pixel
     ]
 
     private var tailHeight: CGFloat {
@@ -221,7 +189,7 @@ struct MetaballBubbleShape: Shape, Animatable {
     }
 }
 
-// MARK: - Cursor Helper
+// MARK: - Cursor + Glass Helpers
 
 extension View {
     func pointerCursor() -> some View {
@@ -229,16 +197,14 @@ extension View {
             if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
     }
-}
 
-// MARK: - Glass Helpers
-
-extension View {
     @ViewBuilder
     func promptGlass(cornerRadius: CGFloat = 12) -> some View {
         if #available(macOS 26, *) {
             self.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-        } else { self }
+        } else {
+            self
+        }
     }
 
     @ViewBuilder
@@ -247,34 +213,18 @@ extension View {
         if #available(macOS 26, *) {
             if let tint {
                 self
-                    .padding(.bottom, showTail ? 18 : 0)
                     .glassEffect(.regular.tint(tint).interactive(), in: shape)
             } else {
                 self
-                    .padding(.bottom, showTail ? 18 : 0)
                     .glassEffect(.regular.interactive(), in: shape)
             }
-        } else { self }
-    }
-
-    @ViewBuilder
-    func thoughtBubbleGlass(tailOnRight: Bool = true, showTail: Bool = true, tint: Color? = nil) -> some View {
-        let shape = ThoughtBubbleShape(tailOnRight: tailOnRight, showTail: showTail)
-        if #available(macOS 26, *) {
-            if let tint {
-                self
-                    .padding(.bottom, shape.tailHeight)
-                    .glassEffect(.regular.tint(tint), in: shape)
-            } else {
-                self
-                    .padding(.bottom, shape.tailHeight)
-                    .glassEffect(.regular, in: shape)
-            }
-        } else { self }
+        } else {
+            self
+        }
     }
 }
 
-// MARK: - Clipboard History Item
+// MARK: - Prompt Input Supporting Types
 
 struct ClipboardHistoryItem: Identifiable {
     let id = UUID()
@@ -305,52 +255,53 @@ struct PendingAttachment: Identifiable {
     }
 }
 
-// MARK: - Transparent TextEditor (no gray background on inactive window)
+// MARK: - Depth Perspective Modifier
 
-/// Modifier that finds the underlying NSTextView and disables its background drawing.
-private struct ClearTextEditorBackground: ViewModifier {
+/// Applies a wheel-picker-style depth effect: cards further down the visible
+/// scroll area appear to tilt away and shrink, like an iOS wheel picker.
+private struct DepthPerspectiveModifier: ViewModifier {
+    var isActive: Bool = true
+    @State private var progress: CGFloat = 0
+
     func body(content: Content) -> some View {
+        // Keep top cards flat, then make lower cards fall off quickly.
+        let deadZone: CGFloat = 0.88
+        let normalized = max(0, min((progress - deadZone) / max(1 - deadZone, 0.001), 1))
+        let curved = isActive ? pow(normalized, 6.0) : 0
         content
-            .onAppear {
-                disableTextViewBackgrounds()
-                // Re-run after a short delay to catch late-created NSTextViews
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { disableTextViewBackgrounds() }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { disableTextViewBackgrounds() }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-                disableTextViewBackgrounds()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-                disableTextViewBackgrounds()
-            }
-    }
-
-    private func disableTextViewBackgrounds() {
-        DispatchQueue.main.async {
-            for window in NSApp.windows {
-                for textView in window.contentView?.allDescendants(ofType: NSTextView.self) ?? [] {
-                    textView.drawsBackground = false
-                    textView.enclosingScrollView?.drawsBackground = false
+            .scaleEffect(
+                x: 1.0 - curved * 0.18,
+                y: 1.0 - curved * 0.18,
+                anchor: .top
+            )
+            .rotation3DEffect(
+                .degrees(curved * 34),
+                axis: (x: 1, y: 0, z: 0),
+                anchor: .top,
+                perspective: 0.4
+            )
+            .opacity(1.0 - curved * 0.82)
+            .offset(y: curved * 22)
+            .background(
+                GeometryReader { geo in
+                    let frame = geo.frame(in: .named("promptScroll"))
+                    let scrollHeight = geo.bounds(of: .scrollView)?.height ?? 400
+                    // progress: 0 near top, 1 as the row's bottom edge reaches viewport bottom
+                    let raw = max(0, frame.maxY) / max(scrollHeight, 1)
+                    Color.clear
+                        .onAppear { progress = min(raw, 1) }
+                        .onChange(of: frame.minY) { _, _ in
+                            progress = min(max(0, frame.maxY) / max(scrollHeight, 1), 1)
+                        }
                 }
-            }
-        }
-    }
-}
-
-private extension NSView {
-    func allDescendants<T: NSView>(ofType type: T.Type) -> [T] {
-        var result: [T] = []
-        for child in subviews {
-            if let match = child as? T { result.append(match) }
-            result.append(contentsOf: child.allDescendants(ofType: type))
-        }
-        return result
+            )
     }
 }
 
 // MARK: - Prompt Manager View
 
 enum PromptTab: Hashable {
+    case input
     case recent
     case saved
     case clipboardHistory
@@ -358,6 +309,7 @@ enum PromptTab: Hashable {
 
     var label: String {
         switch self {
+        case .input: return "Input"
         case .recent: return "Recent"
         case .saved: return "Saved"
         case .clipboardHistory: return "Clipboard"
@@ -367,6 +319,7 @@ enum PromptTab: Hashable {
 
     var icon: String {
         switch self {
+        case .input: return "square.and.pencil"
         case .recent: return "clock"
         case .saved: return "bookmark.fill"
         case .clipboardHistory: return "doc.on.clipboard"
@@ -376,31 +329,79 @@ enum PromptTab: Hashable {
 }
 
 struct PromptManagerView: View {
+    private struct NightStarSpec {
+        let x: CGFloat
+        let y: CGFloat
+        let size: CGFloat
+        let opacity: CGFloat
+        let phase: Double
+    }
+
+    private static let nightStarSpecs: [NightStarSpec] = [
+        .init(x: 0.14, y: 0.22, size: 2.0, opacity: 0.82, phase: 0.2),
+        .init(x: 0.29, y: 0.12, size: 1.4, opacity: 0.72, phase: 1.1),
+        .init(x: 0.44, y: 0.19, size: 1.7, opacity: 0.78, phase: 2.2),
+        .init(x: 0.58, y: 0.09, size: 1.3, opacity: 0.68, phase: 3.0),
+        .init(x: 0.74, y: 0.17, size: 1.9, opacity: 0.84, phase: 4.0),
+        .init(x: 0.86, y: 0.25, size: 1.5, opacity: 0.74, phase: 5.0),
+        .init(x: 0.21, y: 0.33, size: 1.2, opacity: 0.62, phase: 1.8),
+        .init(x: 0.39, y: 0.29, size: 1.6, opacity: 0.76, phase: 2.8),
+        .init(x: 0.63, y: 0.31, size: 1.4, opacity: 0.70, phase: 3.7),
+        .init(x: 0.80, y: 0.36, size: 1.1, opacity: 0.60, phase: 4.8)
+    ]
+
     @EnvironmentObject var vm: DynamicIslandViewModel
     @StateObject private var speechManager = SpeechRecognitionManager()
     @Default(.savedPrompts) var savedPrompts
     @Default(.promptLists) var promptLists
     @State private var newPromptText: String = Defaults[.promptDraftText]
     @State private var expandedPromptId: UUID?
+    @State private var recentlySubmittedId: UUID?
     @State private var editingPromptId: UUID?
     @State private var editText: String = ""
     @State private var searchText: String = ""
+    @State private var isSearchExpanded: Bool = false
+    @Namespace private var tabNamespace
     @State private var runningAIApps: [AIApp] = []
-    @State private var activeTab: PromptTab = .recent
+    @State private var activeTab: PromptTab = .input
     @State private var tabHoverId: PromptTab?
+    @State private var tabTransitionDirection: CGFloat = 1
     @State private var isCreatingList: Bool = false
     @State private var newListName: String = ""
     @State private var renamingListId: UUID?
     @State private var renameText: String = ""
     @FocusState private var isInputFocused: Bool
+    @FocusState private var isSearchFocused: Bool
     @FocusState private var isNewListFocused: Bool
     @FocusState private var isRenameFocused: Bool
     @State private var isSaveHovered: Bool = false
+    // Weather-driven sky/clouds
+    private var weatherManager = WeatherManager.shared
     // Metaball dot animation
     @State private var dotPhase: CGFloat = 0
-    // Drop-morph animation state
-    @State private var listTopFrame: CGRect = .zero
+    // Cloud drift animation (0 → 1 repeating)
+    @State private var cloudDrift: CGFloat = 0
+    // Placeholder shimmer sweep (-0.3 → 1.3)
+    @State private var shimmerOffset: CGFloat = -0.3
+    // Gradient hue shift (degrees, slow cycle)
+    @State private var hueShift: Double = 0
+    // Night-only shooting star animation
+    @State private var shootingStarProgress: CGFloat = -0.2
+    @State private var shootingStarOpacity: CGFloat = 0
+    @State private var shootingStarYOffset: CGFloat = -24
+    @State private var shootingStarLength: CGFloat = 120
+    // Typing momentum
+    @State private var isTypingActive: Bool = false
+    @State private var typingDebounceTask: Task<Void, Never>?
+    // Submit burst flash
+    @State private var submitFlash: CGFloat = 0
+    // Submit morph-drop animation
+    @State private var submitDropOffset: CGFloat = 0
+    @State private var submitBubbleScale: CGFloat = 1
+    @State private var submitBubbleOpacity: CGFloat = 1
     @Default(.enableClipboardHistory) var enableClipboardHistory
+    @Default(.promptBubbleTheme) var promptBubbleTheme
+    @Default(.windowPlacementMode) var windowPlacementMode
     @State private var clipboardItems: [ClipboardHistoryItem] = []
     @State private var lastChangeCount: Int = 0
     @State private var clipboardTimer: Timer?
@@ -408,14 +409,85 @@ struct PromptManagerView: View {
     @State private var pendingAttachments: [PendingAttachment] = []
     @State private var isDropTarget: Bool = false
     @State private var micPulse: Bool = false
-    @State private var isPolishing: Bool = false
-    @State private var showingAPIKeyInput: Bool = false
-    @State private var apiKeyInput: String = ""
+    @State private var voiceBubbleScale: CGFloat = 1
+    @State private var isInputStackHovered: Bool = false
+    @State private var hoveredInputAppId: String?
+    @State private var showInputAppPicker: Bool = false
+    @State private var inputSentAppIds: Set<String> = []
     // Tracks the last transcription length so we only append new text
     @State private var lastTranscriptionLength: Int = 0
+    // Template slot fill
+    @State private var templateSlots: [(name: String, value: String)] = []
+    @State private var templateBaseText: String = ""
     private let coordinator = DynamicIslandViewCoordinator.shared
+    // Sky colors — updates when currentHour changes
+    @State private var currentHour: Int = Calendar.current.component(.hour, from: Date())
+    private var cachedSkyColors: (top: Color, bottom: Color) {
+        PromptItem.skyColors(for: currentHour)
+    }
+
+    private var isDaytime: Bool {
+        // Keep sky visuals anchored to local clock so day/night stays correct
+        // even when weather data is stale or unavailable.
+        (6..<19).contains(currentHour)
+    }
+
+    private func refreshSkyFromCurrentTime(animated: Bool) {
+        let hour = Calendar.current.component(.hour, from: Date())
+        hueShift = Double(hour % 12)
+
+        guard hour != currentHour else { return }
+        if animated {
+            withAnimation(.easeInOut(duration: 1.5)) { currentHour = hour }
+        } else {
+            currentHour = hour
+        }
+    }
+
+    private func triggerShootingStar() {
+        guard !isDaytime else { return }
+
+        shootingStarProgress = -0.2
+        shootingStarOpacity = 0
+        shootingStarYOffset = CGFloat.random(in: -36...26)
+        shootingStarLength = CGFloat.random(in: 90...150)
+
+        withAnimation(.easeOut(duration: 0.12)) {
+            shootingStarOpacity = 0.95
+        }
+        withAnimation(.easeOut(duration: 0.95)) {
+            shootingStarProgress = 1.2
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            withAnimation(.easeOut(duration: 0.55)) {
+                shootingStarOpacity = 0
+            }
+        }
+    }
+
+    private func cloudOffsetX(amplitude: CGFloat, speed: CGFloat, phase: CGFloat, wobble: CGFloat) -> CGFloat {
+        let t = cloudDrift * .pi * 2
+        let primary = sin(t * speed + phase)
+        let secondary = sin(t * (speed * 0.58) + phase * 1.6 + wobble)
+        return amplitude * (0.74 * primary + 0.26 * secondary)
+    }
+
+    private func cloudOffsetY(amplitude: CGFloat, speed: CGFloat, phase: CGFloat, wobble: CGFloat) -> CGFloat {
+        let t = cloudDrift * .pi * 2
+        let primary = cos(t * speed + phase)
+        let secondary = sin(t * (speed * 0.63) + phase * 1.3 + wobble)
+        return amplitude * (0.7 * primary + 0.3 * secondary)
+    }
+
+    private func measuredInputTextWidth(_ text: String) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let font = NSFont.systemFont(ofSize: 13)
+        let width = (text as NSString).size(withAttributes: [.font: font]).width
+        return ceil(width)
+    }
 
     private func startClipboardMonitoring() {
+        stopClipboardMonitoring() // Prevent duplicate timers
         lastChangeCount = NSPasteboard.general.changeCount
         clipboardTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
             let currentCount = NSPasteboard.general.changeCount
@@ -445,75 +517,222 @@ struct PromptManagerView: View {
     private var filteredPrompts: [PromptItem] {
         let tabFiltered = savedPrompts.filter { prompt in
             switch activeTab {
+            case .input: return prompt.listId == nil
             case .recent: return !prompt.isSaved && prompt.listId == nil
             case .saved: return prompt.isSaved && prompt.listId == nil
             case .clipboardHistory: return false
             case .custom(let listId): return prompt.listId == listId
             }
-        }
-        let filtered: [PromptItem]
-        if searchText.isEmpty {
-            filtered = tabFiltered
-        } else {
-            let query = searchText.lowercased()
-            filtered = tabFiltered.filter {
-                $0.title.lowercased().contains(query) || $0.content.lowercased().contains(query)
-            }
-        }
-        return filtered.sorted { lhs, rhs in
+        }.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
             return lhs.createdDate > rhs.createdDate
         }
+
+        guard !searchText.isEmpty else { return tabFiltered }
+        return tabFiltered.filter { prompt in
+            prompt.title.localizedCaseInsensitiveContains(searchText)
+                || prompt.content.localizedCaseInsensitiveContains(searchText)
+        }
     }
 
-    private var recentCount: Int { savedPrompts.filter { !$0.isSaved && $0.listId == nil }.count }
-    private var savedCount: Int { savedPrompts.filter { $0.isSaved && $0.listId == nil }.count }
+    private struct PromptTabSummary {
+        let recentCount: Int
+        let savedCount: Int
+        let customListCounts: [UUID: Int]
+    }
 
-    private func listCount(_ listId: UUID) -> Int {
-        savedPrompts.filter { $0.listId == listId }.count
+    private var promptTabSummary: PromptTabSummary {
+        var recent = 0
+        var saved = 0
+        var listCounts: [UUID: Int] = [:]
+
+        for prompt in savedPrompts {
+            if let listId = prompt.listId {
+                listCounts[listId, default: 0] += 1
+            } else if prompt.isSaved {
+                saved += 1
+            } else {
+                recent += 1
+            }
+        }
+
+        return PromptTabSummary(recentCount: recent, savedCount: saved, customListCounts: listCounts)
     }
 
     private var idealHeight: CGFloat {
-        // input(100 text + 40 buttons + 33 bubble tail) + tabs(30) + spacing(30) + padding(12)
-        let overhead: CGFloat = 245
+        // Compose tab only shows the input bubble; list tabs can grow with content.
+        let isComposeTab = activeTab == .input
+        let overhead: CGFloat = isComposeTab ? 170 : 120
 
-        // Use total saved prompts count (not filtered) so height stays stable across tabs
-        let totalItems = max(savedPrompts.count, clipboardItems.count)
+        let itemCount: Int = {
+            if isComposeTab {
+                return 0
+            }
+            switch activeTab {
+            case .clipboardHistory:
+                return clipboardItems.count
+            case .custom(let listId):
+                return savedPrompts.filter { $0.listId == listId }.count
+            case .saved:
+                return savedPrompts.filter { $0.isSaved && $0.listId == nil }.count
+            case .recent:
+                return savedPrompts.filter { !$0.isSaved && $0.listId == nil }.count
+            case .input:
+                return 0
+            }
+        }()
+
         let contentHeight: CGFloat
-        if totalItems == 0 {
-            contentHeight = 100
+        if itemCount == 0 {
+            contentHeight = isComposeTab ? 100 : 72
         } else {
-            contentHeight = CGFloat(min(totalItems, 5)) * 76 + 12
+            contentHeight = CGFloat(min(itemCount, 6)) * 36 + 12
         }
 
         let total = overhead + contentHeight
         let screenMax = (NSScreen.main?.visibleFrame.height ?? 800) * 0.55
-        return min(max(total, 400), screenMax)
+        let minHeight: CGFloat = isComposeTab ? 240 : 220
+        return min(max(total, minHeight), screenMax)
+    }
+
+    private var orderedTabs: [PromptTab] {
+        var tabs: [PromptTab] = [.input, .saved, .recent]
+        tabs.append(contentsOf: promptLists.map { .custom($0.id) })
+        if enableClipboardHistory {
+            tabs.append(.clipboardHistory)
+        }
+        return tabs
+    }
+
+    private var isMenuBarDropDownMode: Bool {
+        windowPlacementMode == .menuBarDropDown
+    }
+
+    private func tabIndex(_ tab: PromptTab) -> Int {
+        orderedTabs.firstIndex(of: tab) ?? 0
+    }
+
+    private var tabContentTransition: AnyTransition {
+        let insertionEdge: Edge = tabTransitionDirection >= 0 ? .trailing : .leading
+        let removalEdge: Edge = tabTransitionDirection >= 0 ? .leading : .trailing
+        return .asymmetric(
+            insertion: .move(edge: insertionEdge).combined(with: .opacity),
+            removal: .move(edge: removalEdge).combined(with: .opacity)
+        )
+    }
+
+    private func selectTab(_ tab: PromptTab, animated: Bool = true) {
+        if tab != activeTab {
+            let oldIndex = tabIndex(activeTab)
+            let newIndex = tabIndex(tab)
+            tabTransitionDirection = newIndex >= oldIndex ? 1 : -1
+            let change = { activeTab = tab }
+            if animated {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                    change()
+                }
+            } else {
+                change()
+            }
+        }
+
+        if tab == .input {
+            isSearchExpanded = false
+            isSearchFocused = false
+            isInputFocused = true
+        }
+    }
+
+    @ViewBuilder
+    private func tabContent(
+        visiblePrompts: [PromptItem]
+    ) -> some View {
+        if activeTab == .input {
+            inputRow
+        } else if activeTab == .clipboardHistory {
+            if clipboardItems.isEmpty {
+                emptyState
+            } else {
+                clipboardList
+            }
+        } else if visiblePrompts.isEmpty && searchText.isEmpty {
+            emptyState
+        } else if visiblePrompts.isEmpty && !searchText.isEmpty {
+            noResultsState
+        } else {
+            promptList(prompts: visiblePrompts)
+        }
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            inputRow
-            tabPicker
+        let visiblePrompts = filteredPrompts
 
-            if activeTab == .clipboardHistory {
-                if clipboardItems.isEmpty {
-                    emptyState
-                } else {
-                    clipboardList
+        return VStack(spacing: 6) {
+            // Inline search bar when search is active
+            if isSearchExpanded || !searchText.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.white.opacity(0.4))
+                    TextField("Search prompts...", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundColor(.white.opacity(0.85))
+                        .focused($isSearchFocused)
+                    if !searchText.isEmpty {
+                        Button(action: {
+                            searchText = ""
+                            isSearchFocused = false
+                            withAnimation { isSearchExpanded = false }
+                        }) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10))
+                                .foregroundColor(.white.opacity(0.3))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-            } else if filteredPrompts.isEmpty && newPromptText.isEmpty && searchText.isEmpty {
-                emptyState
-            } else if filteredPrompts.isEmpty && !searchText.isEmpty {
-                noResultsState
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 4)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .onAppear { isSearchFocused = true }
+            }
+
+            if isMenuBarDropDownMode {
+                VStack(spacing: 0) {
+                    tabContent(
+                        visiblePrompts: visiblePrompts
+                    )
+                    .id(activeTab)
+                    .transition(tabContentTransition)
+                    Spacer(minLength: 0)
+                }
+                .clipped()
             } else {
-                promptList
+                ZStack {
+                    tabContent(
+                        visiblePrompts: visiblePrompts
+                    )
+                    .id(activeTab)
+                    .transition(tabContentTransition)
+                }
+                .clipped()
             }
         }
         .coordinateSpace(.named("promptManager"))
 
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.top, 4)
+        .overlay(alignment: .top) {
+            tabPicker
+                .offset(y: -(max(24, vm.effectiveClosedNotchHeight) + 4))
+        }
+        .padding(.top, isMenuBarDropDownMode ? 0 : 4)
         .onAppear {
             newPromptText = Defaults[.promptDraftText]
             runningAIApps = detectRunningAIApps()
@@ -533,23 +752,30 @@ struct PromptManagerView: View {
         .onDisappear {
             Defaults[.promptDraftText] = newPromptText
             stopClipboardMonitoring()
+            typingDebounceTask?.cancel()
+            typingDebounceTask = nil
         }
         .onChange(of: enableClipboardHistory) { _, enabled in
             if enabled {
                 startClipboardMonitoring()
             } else {
                 stopClipboardMonitoring()
-                if activeTab == .clipboardHistory { activeTab = .recent }
+                if activeTab == .clipboardHistory { selectTab(.input) }
             }
         }
-        .onChange(of: savedPrompts) { _, _ in coordinator.promptPreferredHeight = idealHeight }
-        .onChange(of: promptLists) { _, _ in coordinator.promptPreferredHeight = idealHeight }
-        .onChange(of: activeTab) { _, _ in tabHoverId = nil }
-        .onChange(of: activeTab) { _, _ in
-            coordinator.promptPreferredHeight = idealHeight
-
+        .onChange(of: savedPrompts.count) { _, _ in coordinator.promptPreferredHeight = idealHeight }
+        .onChange(of: promptLists.count) { _, _ in coordinator.promptPreferredHeight = idealHeight }
+        .onChange(of: activeTab) { _, newTab in
+            tabHoverId = nil
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.9)) {
+                coordinator.promptPreferredHeight = idealHeight
+            }
+            if newTab == .input {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    isInputFocused = true
+                }
+            }
         }
-        .onChange(of: searchText) { _, _ in coordinator.promptPreferredHeight = idealHeight }
         .onChange(of: vm.notchState) { _, newState in
             if newState == .open {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -575,6 +801,17 @@ struct PromptManagerView: View {
                 withAnimation(.easeInOut(duration: 0.1)) {
                     micPulse = false
                 }
+                withAnimation(.easeOut(duration: 0.14)) {
+                    voiceBubbleScale = 1
+                }
+            }
+        }
+        .onChange(of: speechManager.audioLevel) { _, level in
+            guard speechManager.isListening else { return }
+            let clamped = min(max(level, 0), 1)
+            let targetScale = 1 + (clamped * 0.025)
+            withAnimation(.easeOut(duration: 0.08)) {
+                voiceBubbleScale = targetScale
             }
         }
         .onChange(of: speechManager.liveTranscription) { _, newTranscription in
@@ -585,146 +822,132 @@ struct PromptManagerView: View {
             newPromptText = prefix + newTranscription
             lastTranscriptionLength = newTranscription.count
         }
-        .sheet(isPresented: $showingAPIKeyInput) {
-            apiKeySheet
-        }
-        .modifier(ClearTextEditorBackground())
-    }
-
-    // MARK: - API Key Sheet
-
-    private var apiKeySheet: some View {
-        let provider = Defaults[.promptEnhanceProvider]
-        return VStack(spacing: 16) {
-            Text("Set \(provider.rawValue) API Key")
-                .font(.headline)
-            Text("Enter your API key to enable AI-powered prompt enhancement.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-
-            SecureField("API Key", text: $apiKeyInput)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 320)
-                .onAppear {
-                    switch provider {
-                    case .openai: apiKeyInput = Defaults[.openaiApiKey]
-                    case .claude: apiKeyInput = Defaults[.claudeApiKey]
-                    }
-                }
-
-            Picker("Provider", selection: Binding(
-                get: { Defaults[.promptEnhanceProvider] },
-                set: { Defaults[.promptEnhanceProvider] = $0 }
-            )) {
-                ForEach(PromptEnhanceProvider.allCases) { p in
-                    Text(p.rawValue).tag(p)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 200)
-
-            HStack(spacing: 12) {
-                Button("Cancel") {
-                    showingAPIKeyInput = false
-                }
-                Button("Save") {
-                    switch Defaults[.promptEnhanceProvider] {
-                    case .openai: Defaults[.openaiApiKey] = apiKeyInput
-                    case .claude: Defaults[.claudeApiKey] = apiKeyInput
-                    }
-                    showingAPIKeyInput = false
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(24)
-        .frame(width: 400)
     }
 
     // MARK: - Tab Picker
 
     private var tabPicker: some View {
-        HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    // Recent tab
-                    tabButton(tab: .recent, label: "Recent", icon: "clock", count: recentCount)
+        let summary = promptTabSummary
 
-                    // Saved tab
-                    tabButton(tab: .saved, label: "Saved", icon: "bookmark.fill", count: savedCount)
+        return HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Button(action: {
+                    selectTab(.input)
+                }) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.white.opacity(activeTab == .input ? 0.95 : 0.65))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(activeTab == .input ? Color.white.opacity(0.1) : Color.white.opacity(0.04))
+                        )
+                }
+                .buttonStyle(.plain)
+                .pointerCursor()
+                .help("Compose")
 
-                    // Clipboard history tab
-                    if enableClipboardHistory {
-                        tabButton(tab: .clipboardHistory, label: "Clipboard", icon: "doc.on.clipboard", count: clipboardItems.count)
+                tabButton(tab: .saved, label: "Saved", icon: "bookmark.fill", count: summary.savedCount)
+                tabButton(tab: .recent, label: "Recent", icon: "clock", count: summary.recentCount)
+
+                ForEach(promptLists) { list in
+                    if renamingListId == list.id {
+                        renameField(list: list)
+                    } else {
+                        tabButton(
+                            tab: .custom(list.id),
+                            label: list.name,
+                            icon: "folder.fill",
+                            count: summary.customListCounts[list.id, default: 0],
+                            isCustomList: true,
+                            listId: list.id
+                        )
                     }
+                }
 
-                    // Custom lists
-                    ForEach(promptLists) { list in
-                        if renamingListId == list.id {
-                            renameField(list: list)
-                        } else {
-                            tabButton(
-                                tab: .custom(list.id),
-                                label: list.name,
-                                icon: "folder.fill",
-                                count: listCount(list.id),
-                                isCustomList: true,
-                                listId: list.id
-                            )
-                        }
+                if isCreatingList {
+                    newListField
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 4) {
+                if enableClipboardHistory {
+                    tabButton(tab: .clipboardHistory, label: "Clipboard", icon: "doc.on.clipboard", count: clipboardItems.count)
+                }
+
+                Button(action: {
+                    SettingsWindowController.shared.showWindow()
+                }) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white.opacity(0.35))
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .pointerCursor()
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.white.opacity(0.05))
+                )
+                .help("Settings")
+
+                Button(action: {
+                    withAnimation(.smooth(duration: 0.12)) {
+                        isCreatingList = true
+                        newListName = ""
                     }
-
-                    // New list inline field
-                    if isCreatingList {
-                        newListField
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        isNewListFocused = true
                     }
+                }) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.35))
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .pointerCursor()
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.white.opacity(0.05))
+                )
+                .help("New list")
 
-                    // "+" button
+                if savedPrompts.count > 3 {
                     Button(action: {
-                        withAnimation(.smooth(duration: 0.12)) {
-                            isCreatingList = true
-                            newListName = ""
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isSearchExpanded.toggle()
                         }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                            isNewListFocused = true
+                        if isSearchExpanded {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                isSearchFocused = true
+                            }
+                        } else {
+                            isSearchFocused = false
                         }
                     }) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.35))
-                            .frame(width: 28, height: 28)
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white.opacity(isSearchExpanded ? 0.9 : 0.35))
+                            .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.plain)
                     .pointerCursor()
                     .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.white.opacity(0.05))
+                        ZStack {
+                            if isSearchExpanded {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(Color.white.opacity(0.1))
+                            }
+                        }
                     )
-                    .help("New list")
+                    .help("Search")
                 }
-            }
-
-            // Search on the right
-            if savedPrompts.count > 3 {
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.white.opacity(0.25))
-                    TextField("Search...", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.8))
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(width: 120)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.white.opacity(0.06))
-                )
             }
         }
+        .frame(maxWidth: .infinity, alignment: .top)
         .padding(.horizontal, 14)
     }
 
@@ -739,28 +962,26 @@ struct PromptManagerView: View {
     ) -> some View {
         let isActive = activeTab == tab
         Button(action: {
-            withAnimation(.smooth(duration: 0.12)) { activeTab = tab }
+            selectTab(tab)
         }) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .medium))
-                Text(label)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.3))
-                }
-            }
-            .foregroundColor(isActive ? .white.opacity(0.9) : .white.opacity(0.35))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(isActive ? .white.opacity(0.95) : .white.opacity(0.65))
+                .frame(width: 26, height: 26)
         }
+        .help(count > 0 ? "\(label) (\(count))" : label)
         .buttonStyle(.plain)
         .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.white.opacity(isActive ? 0.1 : (tabHoverId == tab ? 0.05 : 0)))
+            ZStack {
+                if isActive {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.white.opacity(0.1))
+                        .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                } else if tabHoverId == tab {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.white.opacity(0.05))
+                }
+            }
         )
         .onHover { hovering in
             if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -837,78 +1058,258 @@ struct PromptManagerView: View {
 
     private var inputRow: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $newPromptText)
-                    .font(.system(size: 13))
-                    .foregroundColor(.white.opacity(0.95))
-                    .tint(.white)
-                    .scrollContentBackground(.hidden)
-                    .scrollIndicators(.never)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 28)
-                    .focused($isInputFocused)
-                    .onKeyPress(.return, phases: .down) { keyPress in
-                        if keyPress.modifiers.contains(.shift) {
-                            return .ignored // let TextEditor insert newline
-                        }
-                        if hasInputContent {
-                            saveNewPrompt()
-                        }
-                        return .handled
-                    }
-
-                if newPromptText.isEmpty {
-                    Text("Write or paste a prompt...")
+            ZStack {
+                // GeometryReader to dynamically center the TextEditor
+                GeometryReader { geo in
+                    let topInset: CGFloat = inputLineCount >= 2
+                        ? 14
+                        : max(14, geo.size.height * 0.44 - 10) // 44% of height for optical center, floor at 14
+                    TextEditor(text: $newPromptText)
                         .font(.system(size: 13))
-                        .foregroundColor(.white.opacity(0.35))
-                        .padding(.horizontal, 21)
-                        .padding(.top, 29)
-                        .allowsHitTesting(false)
+                        .foregroundColor(.white.opacity(0.95))
+                        .tint(.white)
+                        .multilineTextAlignment(inputLineCount >= 2 ? .leading : .center)
+                        .scrollContentBackground(.hidden)
+                        .scrollIndicators(.never)
+                        .padding(.horizontal, 16)
+                        .padding(.top, topInset)
+                        .padding(.bottom, inputLineCount >= 2 ? 8 : 0)
+                        .focused($isInputFocused)
+                        .onKeyPress(.return, phases: .down) { keyPress in
+                            if keyPress.modifiers.contains(.shift) {
+                                return .ignored // let TextEditor insert newline
+                            }
+                            if hasInputContent {
+                                saveNewPrompt()
+                            }
+                            return .handled
+                        }
+                        // Numpad Enter key (sends \u{0003} instead of \u{000D})
+                        .onKeyPress(characters: CharacterSet(charactersIn: "\u{0003}"), phases: .down) { keyPress in
+                            if keyPress.modifiers.contains(.shift) {
+                                return .ignored
+                            }
+                            if hasInputContent {
+                                saveNewPrompt()
+                            }
+                            return .handled
+                        }
+                        // Cmd+1/2/3 — quick-send to running AI apps
+                        .onKeyPress(characters: CharacterSet(charactersIn: "123"), phases: .down) { keyPress in
+                            guard keyPress.modifiers.contains(.command), hasInputContent else { return .ignored }
+                            let index = Int(String(keyPress.characters.first!))! - 1
+                            guard index < runningAIApps.count else { return .ignored }
+                            sendInputToApp(runningAIApps[index])
+                            return .handled
+                        }
+                        .onKeyPress(characters: CharacterSet(charactersIn: "v"), phases: .down) { keyPress in
+                            if keyPress.modifiers.contains(.command) {
+                                if handlePasteImages() {
+                                    return .handled
+                                }
+                            }
+                            return .ignored // let TextEditor handle normal text paste
+                        }
+                        // Tab — accept ghost-text autocomplete suggestion
+                        .onKeyPress(.tab, phases: .down) { _ in
+                            if let completion = ghostCompletion {
+                                newPromptText += completion
+                                return .handled
+                            }
+                            return .ignored
+                        }
+                }
+
+                // Ghost-text autocomplete overlay
+                if let completion = ghostCompletion {
+                    GeometryReader { geo in
+                        let topInset: CGFloat = inputLineCount >= 2
+                            ? 14
+                            : max(14, geo.size.height * 0.44 - 10)
+                        if inputLineCount >= 2 {
+                            Text(newPromptText + completion)
+                                .font(.system(size: 13))
+                                .foregroundColor(.white.opacity(0.18))
+                                .multilineTextAlignment(.leading)
+                                .padding(.horizontal, 21) // TextEditor 16 + NSTextView internal ~5
+                                .padding(.top, topInset + 1)
+                                .padding(.bottom, 8)
+                                .lineLimit(3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            let typedWidth = measuredInputTextWidth(newPromptText)
+                            let leftInset: CGFloat = 21
+                            let rightInset: CGFloat = 21
+                            let usableWidth = max(0, geo.size.width - leftInset - rightInset)
+                            let centeredTextStart = (geo.size.width - typedWidth) / 2
+                            let completionStart = centeredTextStart + typedWidth
+                            let clampedX = min(max(completionStart, leftInset), leftInset + usableWidth)
+
+                            Text(completion)
+                                .font(.system(size: 13))
+                                .foregroundColor(.white.opacity(0.18))
+                                .lineLimit(1)
+                                .frame(width: max(0, leftInset + usableWidth - clampedX), alignment: .leading)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .offset(x: clampedX, y: topInset + 1)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                // Placeholder with shimmer sweep — uses same proportional centering
+                if newPromptText.isEmpty {
+                    GeometryReader { geo in
+                        Text("Write or paste a prompt...")
+                            .font(.system(size: 13))
+                            .foregroundStyle(
+                                .linearGradient(
+                                    colors: [
+                                        .white.opacity(0.30),
+                                        .white.opacity(0.55),
+                                        .white.opacity(0.30)
+                                    ],
+                                    startPoint: UnitPoint(x: shimmerOffset - 0.2, y: 0.5),
+                                    endPoint: UnitPoint(x: shimmerOffset + 0.2, y: 0.5)
+                                )
+                            )
+                            .frame(maxWidth: .infinity)
+                            .position(x: geo.size.width / 2, y: max(20, geo.size.height * 0.44))
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                // Character count whisper + ghost-text Tab hint
+                if isTypingActive && !newPromptText.isEmpty {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            // Tab hint when ghost suggestion is available
+                            if ghostCompletion != nil {
+                                Text("Tab ⇥")
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.22))
+                                    .padding(.leading, 14)
+                                    .padding(.bottom, 6)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                            }
+                            Spacer()
+                            Text("\(newPromptText.count)")
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.18))
+                                .padding(.trailing, 14)
+                                .padding(.bottom, 6)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
             }
-            .frame(minHeight: 100, maxHeight: 200)
+            .frame(minHeight: 100, maxHeight: 300)
+            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: inputLineCount)
+            .animation(.smooth(duration: 0.2), value: inputLineCount >= 2)
             .background(
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { isInputFocused = true }
             )
 
-            // Pending attachment thumbnails
+            // Template slot fill bar
+            if isTemplateMode {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(templateSlots.indices, id: \.self) { i in
+                            HStack(spacing: 4) {
+                                Text(templateSlots[i].name)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.4))
+                                TextField("...", text: Binding(
+                                    get: { templateSlots[i].value },
+                                    set: { newVal in
+                                        templateSlots[i].value = newVal
+                                        updateTemplateText()
+                                    }
+                                ))
+                                .font(.system(size: 11))
+                                .foregroundColor(.white.opacity(0.85))
+                                .textFieldStyle(.plain)
+                                .frame(minWidth: 50, maxWidth: 120)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule()
+                                    .fill(.white.opacity(0.06))
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(.white.opacity(0.1), lineWidth: 0.5)
+                                    )
+                            )
+                        }
+
+                        Button(action: clearTemplateMode) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(.white.opacity(0.3))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Exit template mode")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            // Pending attachment pills
             if !pendingAttachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(Array(pendingAttachments.enumerated()), id: \.offset) { index, attachment in
-                            ZStack(alignment: .topTrailing) {
+                        ForEach(Array(pendingAttachments.enumerated()), id: \.element.id) { index, attachment in
+                            HStack(spacing: 5) {
+                                // Thumbnail
                                 if let image = attachment.image {
                                     Image(nsImage: image)
                                         .resizable()
                                         .aspectRatio(contentMode: .fill)
-                                        .frame(width: 52, height: 52)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .frame(width: 22, height: 22)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 } else {
-                                    // Non-image file icon
-                                    VStack(spacing: 2) {
-                                        Image(systemName: "doc.fill")
-                                            .font(.system(size: 18))
-                                            .foregroundColor(.white.opacity(0.7))
-                                        Text(attachment.fileName.count > 8 ? String(attachment.fileName.prefix(6)) + "…" : attachment.fileName)
-                                            .font(.system(size: 7))
-                                            .foregroundColor(.white.opacity(0.5))
-                                            .lineLimit(1)
-                                    }
-                                    .frame(width: 52, height: 52)
-                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.08)))
+                                    Image(systemName: "doc.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.white.opacity(0.6))
+                                        .frame(width: 22, height: 22)
                                 }
 
+                                // Truncated file name
+                                let name = attachment.fileName
+                                let ext = (name as NSString).pathExtension
+                                let stem = (name as NSString).deletingPathExtension
+                                let display = stem.count > 8
+                                    ? String(stem.prefix(8)) + "…" + (ext.isEmpty ? "" : ".\(ext)")
+                                    : name
+                                Text(display)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.7))
+                                    .lineLimit(1)
+
+                                // Dismiss X
                                 Button(action: { removePendingAttachment(at: index) }) {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 14))
-                                        .foregroundColor(.white.opacity(0.8))
-                                        .background(Circle().fill(Color.black.opacity(0.5)))
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 7, weight: .bold))
+                                        .foregroundColor(.white.opacity(0.5))
+                                        .frame(width: 16, height: 16)
+                                        .background(Circle().fill(Color.white.opacity(0.1)))
                                 }
                                 .buttonStyle(.plain)
-                                .offset(x: 4, y: -4)
                             }
+                            .padding(.leading, 4)
+                            .padding(.trailing, 5)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule()
+                                    .fill(Color.white.opacity(0.1))
+                            )
                         }
                     }
                     .padding(.horizontal, 16)
@@ -958,58 +1359,10 @@ struct PromptManagerView: View {
                 Spacer()
 
                 if hasInputContent {
-                    // Polish / enhance button — uses AI when API key is set
-                    Button(action: { polishPrompt() }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: isPolishing ? "sparkles" : "wand.and.stars")
-                                .font(.system(size: 13, weight: .medium))
-                            if PromptEnhancer.shared.isAvailable {
-                                Text("AI")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundColor(.purple.opacity(0.9))
-                            }
-                        }
-                        .foregroundColor(isPolishing ? .yellow : .white.opacity(0.5))
-                        .frame(height: 32)
-                        .padding(.horizontal, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isPolishing ? Color.yellow.opacity(0.12) : Color.white.opacity(0.06))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
-                    .help(PromptEnhancer.shared.isAvailable
-                          ? "Enhance with \(Defaults[.promptEnhanceProvider].rawValue)"
-                          : "Polish prompt (local spell-check)")
-                    .transition(.scale.combined(with: .opacity))
-                    .disabled(isPolishing)
-                    .contextMenu {
-                        Section("Enhance Provider") {
-                            ForEach(PromptEnhanceProvider.allCases) { provider in
-                                Button {
-                                    Defaults[.promptEnhanceProvider] = provider
-                                } label: {
-                                    HStack {
-                                        Text(provider.rawValue)
-                                        if Defaults[.promptEnhanceProvider] == provider {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Section("API Key") {
-                            Button("Set API Key…") {
-                                showingAPIKeyInput = true
-                            }
-                        }
-                    }
-
                     Button(action: { saveNewPrompt() }) {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(isSaveHovered ? Color(red: 78/255, green: 64/255, blue: 194/255) : .white.opacity(0.7))
+                            .foregroundColor(isSaveHovered ? Color(red: 60/255, green: 120/255, blue: 220/255) : .white.opacity(0.7))
                             .frame(width: 32, height: 32)
                             .background(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1024,14 +1377,235 @@ struct PromptManagerView: View {
                     .help("Save prompt")
                     .transition(.scale.combined(with: .opacity))
                 }
+
+                // Send to app — always rendered so the popover stays stable
+                if !runningAIApps.isEmpty {
+                    inputAppIconStack()
+                        .opacity(hasInputContent ? 1 : 0)
+                        .allowsHitTesting(hasInputContent)
+                }
             }
             .animation(.smooth(duration: 0.12), value: hasInputContent)
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
         }
+        .padding(.bottom, 18)
+        .background(
+            ZStack {
+                let isOceanTheme = promptBubbleTheme == .ocean
+
+                // Theme gradient base
+                LinearGradient(
+                    colors: [
+                        isOceanTheme
+                            ? Color(red: 17/255, green: 62/255, blue: 148/255).opacity(isInputFocused ? 0.72 : 0.62)
+                            : cachedSkyColors.top.opacity(isDaytime ? (isInputFocused ? 0.55 : 0.4) : (isInputFocused ? 0.66 : 0.56)),
+                        isOceanTheme
+                            ? Color(red: 5/255, green: 31/255, blue: 90/255).opacity(isInputFocused ? 0.64 : 0.54)
+                            : cachedSkyColors.bottom.opacity(isDaytime ? (isInputFocused ? 0.35 : 0.25) : (isInputFocused ? 0.54 : 0.44))
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .hueRotation(.degrees(isOceanTheme ? 0 : hueShift))
+
+                if !isOceanTheme && !isDaytime {
+                    Color.black.opacity(0.14)
+                }
+
+                if !isOceanTheme && !isDaytime {
+                    let shootingStarAngle = Angle(degrees: 42)
+                    let shootingStarTravelDistance: CGFloat = 520
+                    let shootingStarTravelX = cos(CGFloat(shootingStarAngle.radians)) * shootingStarTravelDistance
+                    let shootingStarTravelY = sin(CGFloat(shootingStarAngle.radians)) * shootingStarTravelDistance
+                    GeometryReader { proxy in
+                        let cloudCover = CGFloat(weatherManager.current?.cloudCover ?? 35)
+                        let visibility = max(0.35, 1 - cloudCover / 140)
+                        ForEach(Array(Self.nightStarSpecs.enumerated()), id: \.offset) { _, star in
+                            let twinkle = 0.65 + 0.35 * CGFloat((sin(Double(cloudDrift) * .pi * 2 + star.phase) + 1) * 0.5)
+                            Circle()
+                                .fill(Color.white.opacity(Double(star.opacity * visibility * twinkle)))
+                                .frame(width: star.size, height: star.size)
+                                .position(
+                                    x: proxy.size.width * star.x,
+                                    y: proxy.size.height * star.y
+                                )
+                                .blur(radius: star.size > 1.8 ? 0.2 : 0)
+                        }
+                    }
+                    .allowsHitTesting(false)
+
+                    ZStack(alignment: .topLeading) {
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.0), Color.white.opacity(0.95)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: shootingStarLength, height: 1.8)
+                            .overlay(
+                                Circle()
+                                    .fill(Color.white.opacity(0.95))
+                                    .frame(width: 3.4, height: 3.4),
+                                alignment: .trailing
+                            )
+                            .rotationEffect(shootingStarAngle)
+                            .offset(
+                                x: -220 + shootingStarProgress * shootingStarTravelX,
+                                y: -100 + shootingStarYOffset + shootingStarProgress * shootingStarTravelY
+                            )
+                            .opacity(shootingStarOpacity)
+                            .blur(radius: 0.35)
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                if isOceanTheme {
+                    RadialGradient(
+                        colors: [
+                            Color.white.opacity(isInputFocused ? 0.11 : 0.08),
+                            Color.clear
+                        ],
+                        center: .center,
+                        startRadius: 12,
+                        endRadius: 240
+                    )
+
+                    // Long water swells drifting at different speeds.
+                    Ellipse()
+                        .fill(Color.white.opacity(0.09))
+                        .frame(width: 360, height: 110)
+                        .blur(radius: 24)
+                        .offset(
+                            x: -95 + cloudOffsetX(amplitude: 90, speed: 0.62, phase: 0.3, wobble: 0.5),
+                            y: -30 + cloudOffsetY(amplitude: 14, speed: 0.58, phase: 0.1, wobble: 0.2)
+                        )
+
+                    Ellipse()
+                        .fill(Color.white.opacity(0.07))
+                        .frame(width: 280, height: 96)
+                        .blur(radius: 20)
+                        .offset(
+                            x: 120 + cloudOffsetX(amplitude: 78, speed: 0.95, phase: 1.5, wobble: 1.1),
+                            y: 16 + cloudOffsetY(amplitude: 16, speed: 0.82, phase: 1.2, wobble: 0.7)
+                        )
+
+                    Ellipse()
+                        .fill(Color.white.opacity(0.05))
+                        .frame(width: 240, height: 88)
+                        .blur(radius: 18)
+                        .offset(
+                            x: 20 + cloudOffsetX(amplitude: 64, speed: 1.32, phase: 2.4, wobble: 1.8),
+                            y: 42 + cloudOffsetY(amplitude: 13, speed: 1.1, phase: 2.0, wobble: 1.4)
+                        )
+
+                    // Light foam glints.
+                    Capsule()
+                        .fill(Color.white.opacity(0.20))
+                        .frame(width: 56, height: 2.2)
+                        .blur(radius: 0.4)
+                        .offset(
+                            x: -120 + cloudOffsetX(amplitude: 36, speed: 1.05, phase: 0.8, wobble: 1.0),
+                            y: 8 + cloudOffsetY(amplitude: 8, speed: 0.94, phase: 0.5, wobble: 0.4)
+                        )
+
+                    Capsule()
+                        .fill(Color.white.opacity(0.15))
+                        .frame(width: 42, height: 2)
+                        .blur(radius: 0.4)
+                        .offset(
+                            x: 108 + cloudOffsetX(amplitude: 44, speed: 0.78, phase: 1.9, wobble: 1.3),
+                            y: -2 + cloudOffsetY(amplitude: 6, speed: 1.2, phase: 1.4, wobble: 0.9)
+                        )
+
+                    // Occasional tiny sailboat pass.
+                    GeometryReader { proxy in
+                        let cycle = (cloudDrift * 1.38).truncatingRemainder(dividingBy: 1)
+                        let visible = cycle < 0.44
+                        let progress = min(max(cycle / 0.44, 0), 1)
+                        let x = proxy.size.width * (-0.18 + progress * 1.36)
+                        let y = proxy.size.height * 0.36 + sin(Double(cloudDrift) * .pi * 2 * 1.3) * 5
+                        Image(systemName: "sailboat.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.24))
+                            .rotationEffect(.degrees(-6 + sin(Double(cloudDrift) * .pi * 2 * 1.6) * 5))
+                            .position(x: x, y: y)
+                            .opacity(visible ? 1 : 0)
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                // Drifting cloud shapes — opacity driven by real weather cloud cover
+                // Brighten on focus, extra boost while typing
+                if !isOceanTheme {
+                    Group {
+                        let focusBoost: CGFloat = isInputFocused ? 0.04 : 0
+                        let typeBoost: CGFloat = isTypingActive ? 0.04 : 0
+                        let weatherOpacity = weatherManager.current?.cloudOpacityMultiplier ?? 1.0
+                        let nightCloudReduction: CGFloat = isDaytime ? 1.0 : 0.78
+
+                        Ellipse()
+                            .fill(Color.white.opacity((0.10 + focusBoost + typeBoost) * weatherOpacity * nightCloudReduction))
+                            .frame(width: 150, height: 55)
+                            .blur(radius: 18)
+                            .offset(
+                                x: -55 + cloudOffsetX(amplitude: 56, speed: 0.84, phase: 0.2, wobble: 0.4),
+                                y: -18 + cloudOffsetY(amplitude: 10, speed: 0.62, phase: 0.25, wobble: 0.1)
+                            )
+
+                        Ellipse()
+                            .fill(Color.white.opacity((0.08 + focusBoost + typeBoost) * weatherOpacity * nightCloudReduction))
+                            .frame(width: 110, height: 45)
+                            .blur(radius: 16)
+                            .offset(
+                                x: 65 + cloudOffsetX(amplitude: 48, speed: 1.12, phase: 1.3, wobble: 0.9),
+                                y: -8 + cloudOffsetY(amplitude: 12, speed: 0.77, phase: 1.8, wobble: 0.5)
+                            )
+
+                        Ellipse()
+                            .fill(Color.white.opacity((0.06 + focusBoost + typeBoost) * weatherOpacity * nightCloudReduction))
+                            .frame(width: 80, height: 35)
+                            .blur(radius: 20)
+                            .offset(
+                                x: 15 + cloudOffsetX(amplitude: 42, speed: 0.96, phase: 2.1, wobble: 1.4),
+                                y: 20 + cloudOffsetY(amplitude: 9, speed: 1.28, phase: 2.4, wobble: 1.0)
+                            )
+
+                        Ellipse()
+                            .fill(Color.white.opacity((0.09 + focusBoost + typeBoost) * weatherOpacity * nightCloudReduction))
+                            .frame(width: 130, height: 50)
+                            .blur(radius: 17)
+                            .offset(
+                                x: -25 + cloudOffsetX(amplitude: 50, speed: 0.58, phase: 2.9, wobble: 1.7),
+                                y: 32 + cloudOffsetY(amplitude: 11, speed: 0.85, phase: 3.3, wobble: 1.3)
+                            )
+                    }
+                    .scaleEffect(isTypingActive ? 1.06 : 1.0)
+                    .allowsHitTesting(false)
+                }
+
+                // Sky dimming overlay for rain/storms
+                if !isOceanTheme, let dimming = weatherManager.current?.skyDimming, dimming > 0 {
+                    Color.black.opacity(dimming)
+                        .allowsHitTesting(false)
+                }
+
+                // Submit burst flash
+                if submitFlash > 0 {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(Double(submitFlash) * 0.35))
+                        .blur(radius: 4)
+                        .allowsHitTesting(false)
+                }
+            }
+            .animation(.easeInOut(duration: 0.3), value: isInputFocused)
+            .animation(.easeOut(duration: 0.25), value: isTypingActive)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.purple.opacity(isDropTarget ? 0.5 : 0), lineWidth: 2)
+                .stroke(Color(red: 60/255, green: 120/255, blue: 220/255).opacity(isDropTarget ? 0.5 : 0), lineWidth: 2)
         )
         .onDrop(of: [UTType.image, UTType.fileURL], isTargeted: $isDropTarget) { providers in
             handleDrop(providers)
@@ -1039,12 +1613,84 @@ struct PromptManagerView: View {
         .metaballBubbleGlass(
             phase: dotPhase,
             showTail: true,
-            tint: Color(red: 78/255, green: 64/255, blue: 194/255)
+            tint: promptBubbleTheme == .ocean
+                ? Color(red: 0/255, green: 64/255, blue: 165/255)
+                : Color(red: 0/255, green: 90/255, blue: 235/255)
         )
         .clipShape(MetaballBubbleShape(tailOnRight: true, showTail: true, phase: dotPhase))
+        .shadow(
+            color: (promptBubbleTheme == .ocean
+                ? Color(red: 20/255, green: 86/255, blue: 200/255)
+                : Color(red: 60/255, green: 120/255, blue: 235/255))
+                .opacity(0.35),
+            radius: 18,
+            x: 0, y: 3
+        )
+        .scaleEffect(submitBubbleScale, anchor: .top)
+        .scaleEffect(voiceBubbleScale, anchor: .center)
+        .opacity(submitBubbleOpacity)
+        .offset(y: submitDropOffset)
         .onAppear {
+            dotPhase = 0; cloudDrift = 0; shimmerOffset = 0
             withAnimation(.linear(duration: 7.5).repeatForever(autoreverses: false)) {
                 dotPhase = 5
+            }
+            // Ocean uses a fixed drift speed; sky follows weather wind.
+            let driftDuration = promptBubbleTheme == .ocean ? 12 : (weatherManager.current?.driftDuration ?? 20)
+            withAnimation(.linear(duration: driftDuration).repeatForever(autoreverses: false)) {
+                cloudDrift = 1
+            }
+            withAnimation(.linear(duration: 4).repeatForever(autoreverses: false)) {
+                shimmerOffset = 1.3
+            }
+            refreshSkyFromCurrentTime(animated: true)
+            // Start weather monitoring
+            weatherManager.startMonitoring()
+        }
+        .onDisappear {
+            // Stop forever-repeating animations when off the input tab
+            dotPhase = 0
+            cloudDrift = 0
+            shimmerOffset = 0
+        }
+        .onChange(of: weatherManager.current?.driftDuration) { _, newDuration in
+            guard promptBubbleTheme != .ocean else { return }
+            // Restart cloud drift with new wind-based speed
+            cloudDrift = 0
+            withAnimation(.linear(duration: newDuration ?? 20).repeatForever(autoreverses: false)) {
+                cloudDrift = 1
+            }
+        }
+        .onChange(of: promptBubbleTheme) { _, theme in
+            cloudDrift = 0
+            let duration = theme == .ocean ? 12 : (weatherManager.current?.driftDuration ?? 20)
+            withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
+                cloudDrift = 1
+            }
+        }
+        .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
+            refreshSkyFromCurrentTime(animated: true)
+        }
+        .onReceive(Timer.publish(every: 8, on: .main, in: .common).autoconnect()) { _ in
+            guard !isDaytime else { return }
+            if Double.random(in: 0...1) < 0.33 {
+                triggerShootingStar()
+            }
+        }
+        .onChange(of: newPromptText) {
+            // Typing momentum — set active, debounce the cooldown
+            withAnimation(.easeOut(duration: 0.15)) {
+                isTypingActive = true
+            }
+            typingDebounceTask?.cancel()
+            typingDebounceTask = Task {
+                try? await Task.sleep(for: .seconds(1.2))
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    withAnimation(.easeOut(duration: 0.6)) {
+                        isTypingActive = false
+                    }
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -1094,23 +1740,20 @@ struct PromptManagerView: View {
     private var emptyState: some View {
         let (icon, title, subtitle): (String, String, String) = {
             switch activeTab {
+            case .input:
+                return ("square.and.pencil", "Write a prompt", "Type above to get started")
             case .recent:
-                return ("clock", "No recent prompts", "Add a prompt above — it copies then auto-clears")
+                return ("clock", "No recent prompts", "Submit a prompt to see it here")
             case .saved:
                 return ("bookmark", "No saved prompts", "Tap the bookmark icon on a prompt to save it")
             case .clipboardHistory:
                 return ("doc.on.clipboard", "No clipboard history", "Copy text to see it here")
             case .custom:
-                return ("folder", "This list is empty", "Add a prompt above or move prompts here")
+                return ("folder", "This list is empty", "Add a prompt or move prompts here")
             }
         }()
 
         return VStack(spacing: 12) {
-            // Anchor for ghost animation when list is empty
-            Color.clear.frame(height: 0)
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("promptManager")) }) { newValue in
-                    if newValue != listTopFrame { listTopFrame = newValue }
-                }
             Spacer()
             Image(systemName: icon)
                 .font(.system(size: 40, weight: .thin))
@@ -1143,18 +1786,15 @@ struct PromptManagerView: View {
 
     // MARK: - Prompt List
 
-    private var promptList: some View {
+    private func promptList(prompts: [PromptItem]) -> some View {
         ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 8) {
-                // Invisible anchor to capture where the first card appears + scroll target
+            LazyVStack(spacing: 8) {
+                // Scroll target anchor
                 Color.clear.frame(height: 0)
                     .id("listTop")
-                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("promptManager")) }) { newValue in
-                        if newValue != listTopFrame { listTopFrame = newValue }
-                    }
 
-                ForEach(filteredPrompts) { prompt in
+                ForEach(prompts) { prompt in
                     PromptCard(
                         prompt: prompt,
                         isExpanded: expandedPromptId == prompt.id,
@@ -1166,14 +1806,28 @@ struct PromptManagerView: View {
 
                         onPin: { togglePin(prompt) },
                         onDelete: { deletePrompt(prompt) },
+                        onCopy: { copyPrompt(prompt) },
                         onEdit: { startEditing(prompt) },
-                        onSaveEdit: { saveEdit(prompt) },
+                        onSaveEdit: { saveEdit(prompt); expandedPromptId = nil },
                         onCancelEdit: { cancelEdit() },
                         onSendToApp: { app in sendToApp(prompt, app: app) },
                         onToggleSave: { toggleSave(prompt) },
                         onMoveToList: { listId in moveToList(prompt, listId: listId) },
-                        onRemoveImage: { fileName in removeImage(fileName, from: prompt) }
+                        onRemoveImage: { fileName in removeImage(fileName, from: prompt) },
+                        onUseTemplate: { useAsTemplate(prompt) }
                     )
+                    .background(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0/255, green: 128/255, blue: 255/255).opacity(recentlySubmittedId == prompt.id ? 0.5 : 0),
+                                Color(red: 0/255, green: 67/255, blue: 222/255).opacity(recentlySubmittedId == prompt.id ? 0.3 : 0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    )
+                    .modifier(DepthPerspectiveModifier(isActive: expandedPromptId != prompt.id))
                     .transition(
                         .asymmetric(
                             insertion: .move(edge: .top).combined(with: .opacity),
@@ -1183,9 +1837,9 @@ struct PromptManagerView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.bottom, 12)
-            .animation(.easeOut(duration: 0.15), value: filteredPrompts.map(\.id))
+            .animation(.easeOut(duration: 0.15), value: prompts.count)
         }
+        .coordinateSpace(name: "promptScroll")
         .onChange(of: savedPrompts.count) { _, _ in
             withAnimation {
                 proxy.scrollTo("listTop", anchor: .top)
@@ -1223,7 +1877,6 @@ struct PromptManagerView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.bottom, 12)
         }
     }
 
@@ -1231,6 +1884,119 @@ struct PromptManagerView: View {
 
     private var hasInputContent: Bool {
         !newPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
+    }
+
+    private func isLikelyGibberish(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 16 else { return false }
+
+        let scalars = Array(trimmed.unicodeScalars)
+        let total = CGFloat(scalars.count)
+        guard total > 0 else { return false }
+
+        let letterCount = scalars.filter { CharacterSet.letters.contains($0) }.count
+        let punctuationCount = scalars.filter { CharacterSet.punctuationCharacters.contains($0) }.count
+        let whitespaceCount = scalars.filter { CharacterSet.whitespacesAndNewlines.contains($0) }.count
+
+        let punctuationRatio = CGFloat(punctuationCount) / total
+        let whitespaceRatio = CGFloat(whitespaceCount) / total
+        let letterRatio = CGFloat(letterCount) / total
+
+        let tokens = trimmed.split(whereSeparator: { $0.isWhitespace })
+        let longestTokenLength = tokens.map(\.count).max() ?? trimmed.count
+        let averageTokenLength = tokens.isEmpty
+            ? CGFloat(trimmed.count)
+            : CGFloat(tokens.reduce(0) { $0 + $1.count }) / CGFloat(tokens.count)
+
+        if punctuationRatio > 0.18 { return true }
+        if whitespaceRatio < 0.04 && trimmed.count > 40 { return true }
+        if letterRatio < 0.55 && trimmed.count > 28 { return true }
+        if longestTokenLength > 28 { return true }
+        if averageTokenLength > 12 && trimmed.count > 30 { return true }
+
+        return false
+    }
+
+    /// Ghost-text autocomplete: finds the best prefix-matching prompt from history
+    private var ghostCompletion: String? {
+        guard !isTemplateMode else { return nil }
+        let input = newPromptText
+        guard input.count >= 2,
+              !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let lowered = input.lowercased()
+        // Single-pass scan: find best match by use count, then recency — no sorting
+        var bestMatch: PromptItem?
+        for prompt in savedPrompts {
+            guard !isLikelyGibberish(prompt.content) else { continue }
+            guard prompt.content.lowercased().hasPrefix(lowered),
+                  prompt.content.count > input.count else { continue }
+            guard let current = bestMatch else { bestMatch = prompt; continue }
+            if prompt.useCount > current.useCount {
+                bestMatch = prompt
+            } else if prompt.useCount == current.useCount {
+                let d0 = prompt.lastUsedDate ?? prompt.createdDate
+                let d1 = current.lastUsedDate ?? current.createdDate
+                if d0 > d1 { bestMatch = prompt }
+            }
+        }
+        return bestMatch.map { String($0.content.dropFirst(input.count)) }
+    }
+
+    private var inputLineCount: Int {
+        let lines = newPromptText.components(separatedBy: "\n")
+        // Count explicit newlines + estimate wrapping (~45 chars per visual line)
+        return lines.reduce(0) { total, line in
+            total + max(1, Int(ceil(Double(line.count) / 45.0)))
+        }
+    }
+
+    private var isTemplateMode: Bool { !templateSlots.isEmpty }
+
+    /// Load a prompt as a template, extracting {{slot}} placeholders for interactive fill
+    private func useAsTemplate(_ prompt: PromptItem) {
+        let pattern = "\\{\\{([^}]+)\\}\\}"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
+        let content = prompt.content
+        let matches = regex.matches(in: content, range: NSRange(content.startIndex..., in: content))
+        var seenNames = Set<String>()
+        var slots: [(name: String, value: String)] = []
+        for match in matches {
+            if let range = Range(match.range(at: 1), in: content) {
+                let name = String(content[range])
+                if !seenNames.contains(name) {
+                    seenNames.insert(name)
+                    slots.append((name: name, value: ""))
+                }
+            }
+        }
+        guard !slots.isEmpty else {
+            // No slots — just load content into input
+            newPromptText = content
+            selectTab(.input)
+            isInputFocused = true
+            return
+        }
+        templateBaseText = content
+        templateSlots = slots
+        newPromptText = content
+        selectTab(.input)
+        isInputFocused = false // let user fill slots first
+    }
+
+    /// Recompute the input text from template base + filled slot values
+    private func updateTemplateText() {
+        var text = templateBaseText
+        for slot in templateSlots {
+            if !slot.value.isEmpty {
+                text = text.replacingOccurrences(of: "{{\(slot.name)}}", with: slot.value)
+            }
+        }
+        newPromptText = text
+    }
+
+    private func clearTemplateMode() {
+        templateSlots = []
+        templateBaseText = ""
     }
 
     @State private var isFilePickerOpen = false
@@ -1303,124 +2069,107 @@ struct PromptManagerView: View {
     }
 
     private func removePendingAttachment(at index: Int) {
+        guard pendingAttachments.indices.contains(index) else { return }
         _ = withAnimation(.smooth(duration: 0.12)) {
             pendingAttachments.remove(at: index)
         }
     }
 
-    // MARK: - Polish Prompt
+    // MARK: - Paste Images
 
-    private func polishPrompt() {
-        let text = newPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        isPolishing = true
+    /// Checks the pasteboard for image data or image file URLs.
+    /// Returns true if images were handled (caller should consume the key event).
+    private func handlePasteImages() -> Bool {
+        let pb = NSPasteboard.general
+        guard let items = pb.pasteboardItems, !items.isEmpty else { return false }
 
-        let enhancer = PromptEnhancer.shared
-        if enhancer.isAvailable {
-            // Use LLM-powered enhancement
-            Task {
-                do {
-                    let enhanced = try await enhancer.enhance(text)
-                    withAnimation(.smooth(duration: 0.12)) {
-                        newPromptText = enhanced
-                        isPolishing = false
-                    }
-                } catch {
-                    // Fall back to local polish on API failure
-                    let polished = Self.autoCorrectAndPolish(text)
-                    withAnimation(.smooth(duration: 0.12)) {
-                        newPromptText = polished
-                        isPolishing = false
-                    }
+        var foundImages: [NSImage] = []
+        let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "tiff", "tif", "bmp", "webp", "heic", "heif"]
+
+        // Scan each pasteboard item individually for image data or image file URLs.
+        // This catches multiple images from apps that write each as a separate item.
+        for item in items {
+            // Try TIFF data (most common image representation on macOS)
+            if let tiffData = item.data(forType: .tiff),
+               let image = NSImage(data: tiffData) {
+                foundImages.append(image)
+                continue
+            }
+            // Try PNG data
+            if let pngData = item.data(forType: .png),
+               let image = NSImage(data: pngData) {
+                foundImages.append(image)
+                continue
+            }
+            // Try file URL pointing to an image file
+            if let urlString = item.string(forType: .fileURL),
+               let url = URL(string: urlString) {
+                let ext = url.pathExtension.lowercased()
+                if imageExtensions.contains(ext),
+                   let data = try? Data(contentsOf: url),
+                   let image = NSImage(data: data) {
+                    foundImages.append(image)
+                    continue
                 }
             }
-        } else {
-            // No API key — use local spell-check polish
-            DispatchQueue.global(qos: .userInitiated).async {
-                let polished = Self.autoCorrectAndPolish(text)
-                DispatchQueue.main.async {
+        }
+
+        // Fallback: try readObjects which handles some formats the per-item scan may miss
+        if foundImages.isEmpty {
+            if let images = pb.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
+               !images.isEmpty {
+                foundImages = images
+            }
+        }
+
+        // Fallback: try image file URLs via readObjects (e.g. copied from Finder)
+        if foundImages.isEmpty {
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [
+                .urlReadingFileURLsOnly: true,
+                .urlReadingContentsConformToTypes: [UTType.image.identifier]
+            ]) as? [URL], !urls.isEmpty {
+                for url in urls {
                     withAnimation(.smooth(duration: 0.12)) {
-                        newPromptText = polished
-                        isPolishing = false
+                        pendingAttachments.append(PendingAttachment.fromFile(url))
                     }
                 }
-            }
-        }
-    }
-
-    /// Auto-correct spelling, fix grammar, clean up formatting
-    private static func autoCorrectAndPolish(_ text: String) -> String {
-        let checker = NSSpellChecker.shared
-        let tag = NSSpellChecker.uniqueSpellDocumentTag()
-        var result = text
-
-        // 1. Auto-correct misspelled words
-        var searchOffset = 0
-        while searchOffset < (result as NSString).length {
-            let misspelled = checker.checkSpelling(
-                of: result,
-                startingAt: searchOffset,
-                language: nil,
-                wrap: false,
-                inSpellDocumentWithTag: tag,
-                wordCount: nil
-            )
-            guard misspelled.location != NSNotFound else { break }
-
-            if let correction = checker.correction(
-                forWordRange: misspelled,
-                in: result,
-                language: checker.language(),
-                inSpellDocumentWithTag: tag
-            ) {
-                result = (result as NSString).replacingCharacters(in: misspelled, with: correction)
-                searchOffset = misspelled.location + (correction as NSString).length
-            } else {
-                searchOffset = misspelled.location + misspelled.length
+                return true
             }
         }
 
-        // 2. Collapse multiple spaces into one
-        while result.contains("  ") {
-            result = result.replacingOccurrences(of: "  ", with: " ")
-        }
+        guard !foundImages.isEmpty else { return false }
 
-        // 3. Clean up line breaks (collapse 3+ newlines into 2)
-        while result.contains("\n\n\n") {
-            result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n")
-        }
-
-        // 4. Trim each line
-        let lines = result.components(separatedBy: "\n")
-        result = lines.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
-
-        // 5. Capitalize first letter of each sentence
-        result = capitalizeSentences(result)
-
-        // 6. Trim final result
-        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        NSSpellChecker.shared.closeSpellDocument(withTag: tag)
-        return result
-    }
-
-    /// Capitalize the first letter after sentence-ending punctuation or newlines
-    private static func capitalizeSentences(_ text: String) -> String {
-        var chars = Array(text)
-        var capitalizeNext = true
-
-        for i in chars.indices {
-            let c = chars[i]
-            if capitalizeNext && c.isLetter {
-                chars[i] = Character(c.uppercased())
-                capitalizeNext = false
-            } else if c == "." || c == "!" || c == "?" || c == "\n" {
-                capitalizeNext = true
-            } else if c != " " && c != "\t" {
-                capitalizeNext = false
+        // Add all found images as attachments
+        for image in foundImages {
+            withAnimation(.smooth(duration: 0.12)) {
+                pendingAttachments.append(.fromImage(image))
             }
         }
-        return String(chars)
+
+        // Extract accompanying text — try multiple pasteboard types since
+        // some apps (Cursor, VS Code) may only provide RTF or HTML, not plain text.
+        var pastedText: String? = nil
+        if let text = pb.string(forType: .string),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pastedText = text
+        } else if let rtfData = pb.data(forType: .rtf),
+                  let attrString = NSAttributedString(rtf: rtfData, documentAttributes: nil) {
+            let text = attrString.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { pastedText = text }
+        } else if let htmlData = pb.data(forType: .html),
+                  let attrString = try? NSAttributedString(
+                      data: htmlData,
+                      options: [.documentType: NSAttributedString.DocumentType.html],
+                      documentAttributes: nil) {
+            let text = attrString.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { pastedText = text }
+        }
+
+        if let text = pastedText {
+            newPromptText.append(text)
+        }
+
+        return true
     }
 
     // MARK: - Actions
@@ -1435,6 +2184,7 @@ struct PromptManagerView: View {
             content: text,
             createdDate: Date()
         )
+        prompt.skyHour = Calendar.current.component(.hour, from: Date())
         // Save attached files to disk
         for attachment in pendingAttachments {
             if let image = attachment.image {
@@ -1453,41 +2203,86 @@ struct PromptManagerView: View {
             prompt.isSaved = true
         }
 
-        // Clear input immediately
+        // Clear input text (but keep bubble visible during animation)
         newPromptText = ""
         Defaults[.promptDraftText] = ""
         pendingAttachments = []
+        clearTemplateMode()
 
-        // Insert — declarative .animation on the VStack drives the transition
-        savedPrompts.insert(prompt, at: 0)
+        // Phase 1: Quick spring-drop so Enter feels immediate.
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.76)) {
+            submitDropOffset = 42
+            submitBubbleScale = 0.9
+            submitBubbleOpacity = 0
+        }
+
+        // Phase 2: Insert card after bubble has moved down
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+            recentlySubmittedId = prompt.id
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
+                savedPrompts.insert(prompt, at: 0)
+            }
+
+            // Auto-prune: keep max 200 unsaved prompts to prevent unbounded growth
+            let unsavedCount = savedPrompts.filter({ !$0.isSaved }).count
+            if unsavedCount > 200 {
+                var removed = 0
+                let toRemove = unsavedCount - 200
+                for i in stride(from: savedPrompts.count - 1, through: 0, by: -1) {
+                    guard removed < toRemove else { break }
+                    if !savedPrompts[i].isSaved {
+                        PromptImageManager.deleteAll(fileNames: savedPrompts[i].imageFileNames)
+                        savedPrompts.remove(at: i)
+                        removed += 1
+                    }
+                }
+            }
+
+            // Fade the blue highlight on the new card
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                withAnimation(.easeOut(duration: 0.8)) {
+                    recentlySubmittedId = nil
+                }
+            }
+        }
+
+        // Phase 3: Return with a small spring so it feels bouncy.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.7)) {
+                submitDropOffset = 0
+                submitBubbleScale = 1
+                submitBubbleOpacity = 1
+            }
+        }
     }
 
     private func copyPrompt(_ prompt: PromptItem) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
 
-        // Use setString for text — most compatible with Cmd+V paste
+        // Collect all items first — writeObjects replaces contents,
+        // so we must write text + images in a single call.
+        var items: [NSPasteboardWriting] = []
+
         if !prompt.content.isEmpty {
-            pasteboard.setString(prompt.content, forType: .string)
+            items.append(prompt.content as NSString)
         }
-        // Add attachments as additional pasteboard items
-        var images: [NSImage] = []
-        var fileURLs: [NSURL] = []
+
         for fileName in prompt.imageFileNames {
-            if PromptImageManager.isImageFile(fileName), let data = prompt.getImageData(named: fileName), let img = NSImage(data: data) {
-                images.append(img)
+            if PromptImageManager.isImageFile(fileName),
+               let data = prompt.getImageData(named: fileName),
+               let img = NSImage(data: data) {
+                items.append(img)
             } else {
                 let url = PromptItem.promptImageDirectory.appendingPathComponent(fileName)
                 if FileManager.default.fileExists(atPath: url.path) {
-                    fileURLs.append(url as NSURL)
+                    items.append(url as NSURL)
                 }
             }
         }
-        if !images.isEmpty {
-            pasteboard.writeObjects(images)
-        }
-        if !fileURLs.isEmpty {
-            pasteboard.writeObjects(fileURLs)
+
+        if !items.isEmpty {
+            pasteboard.writeObjects(items)
         }
 
         if let idx = savedPrompts.firstIndex(where: { $0.id == prompt.id }) {
@@ -1533,14 +2328,20 @@ struct PromptManagerView: View {
 
     private func toggleExpanded(_ prompt: PromptItem) {
         withAnimation(.smooth(duration: 0.1)) {
-            if editingPromptId == prompt.id { return }
-            expandedPromptId = expandedPromptId == prompt.id ? nil : prompt.id
+            if expandedPromptId == prompt.id {
+                // Collapsing — auto-save any edits
+                saveEdit(prompt)
+                expandedPromptId = nil
+            } else {
+                // Expanding — enter inline edit mode
+                startEditing(prompt)
+            }
         }
     }
 
     private func startEditing(_ prompt: PromptItem) {
-        editingPromptId = prompt.id
         editText = prompt.content
+        editingPromptId = prompt.id
         expandedPromptId = prompt.id
     }
 
@@ -1560,32 +2361,262 @@ struct PromptManagerView: View {
     }
 
     private func sendToApp(_ prompt: PromptItem, app: AIApp) {
-        copyPrompt(prompt)
-
-        // Close the notch so the target app can fully receive focus
-        vm.close()
-
-        // Activate after a brief delay to let the notch finish closing
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            app.app.activate()
-
-            // Simulate Cmd+V after the app has had time to focus
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                let source = CGEventSource(stateID: .combinedSessionState)
-                let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true) // 'v' key
-                keyDown?.flags = .maskCommand
-                let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
-                keyUp?.flags = .maskCommand
-                keyDown?.post(tap: .cghidEventTap)
-                keyUp?.post(tap: .cghidEventTap)
+        // Collect images from the prompt's saved image files
+        var images: [NSImage] = []
+        for fileName in prompt.imageFileNames {
+            if PromptImageManager.isImageFile(fileName),
+               let data = prompt.getImageData(named: fileName),
+               let img = NSImage(data: data) {
+                images.append(img)
             }
         }
 
-        // Optionally remove from list after sending
+        vm.close()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            app.app.activate()
+
+            var delay: Double = 0.5
+
+            // Paste each image individually as PNG data
+            for image in images {
+                let currentDelay = delay
+                DispatchQueue.main.asyncAfter(deadline: .now() + currentDelay) {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    if let tiffData = image.tiffRepresentation,
+                       let bitmap = NSBitmapImageRep(data: tiffData),
+                       let pngData = bitmap.representation(using: .png, properties: [:]) {
+                        let item = NSPasteboardItem()
+                        item.setData(pngData, forType: .png)
+                        item.setData(tiffData, forType: .tiff)
+                        pb.writeObjects([item])
+                    }
+                    Self.simulateCmdV()
+                }
+                delay += 0.6
+            }
+
+            // Paste text last
+            let text = prompt.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                let textDelay = delay
+                DispatchQueue.main.asyncAfter(deadline: .now() + textDelay) {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(text, forType: .string)
+                    Self.simulateCmdV()
+                }
+            }
+        }
+
         if Defaults[.removePromptAfterSend] {
             withAnimation(.smooth(duration: 0.1)) {
                 savedPrompts.removeAll { $0.id == prompt.id }
             }
+        }
+    }
+
+    /// Simulate Cmd+V keystroke.
+    private static func simulateCmdV() {
+        guard let source = CGEventSource(stateID: .combinedSessionState),
+              let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
+        else { return }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+    }
+
+    /// Send the current input (text + pending attachments) directly to a running app.
+    /// Images are pasted as PNG data (one Cmd+V per image), then text is pasted last.
+    private func sendInputToApp(_ app: AIApp) {
+        let text = newPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let images = pendingAttachments.compactMap { $0.image }
+        let fileAttachments = pendingAttachments.filter { !$0.isImage && $0.sourceURL != nil }
+
+        // Clear the input immediately
+        withAnimation(.smooth(duration: 0.12)) {
+            newPromptText = ""
+            pendingAttachments.removeAll()
+        }
+
+        vm.close()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            app.app.activate()
+
+            var delay: Double = 0.5
+
+            // Paste each image individually as PNG data.
+            // Most chat apps (Claude, Cursor, ChatGPT) read PNG from paste events.
+            for image in images {
+                let currentDelay = delay
+                DispatchQueue.main.asyncAfter(deadline: .now() + currentDelay) {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    if let tiffData = image.tiffRepresentation,
+                       let bitmap = NSBitmapImageRep(data: tiffData),
+                       let pngData = bitmap.representation(using: .png, properties: [:]) {
+                        let item = NSPasteboardItem()
+                        item.setData(pngData, forType: .png)
+                        item.setData(tiffData, forType: .tiff)
+                        pb.writeObjects([item])
+                    }
+                    Self.simulateCmdV()
+                }
+                delay += 0.6
+            }
+
+            // Paste file attachments (non-images) as file URLs
+            for attachment in fileAttachments {
+                if let url = attachment.sourceURL {
+                    let currentDelay = delay
+                    DispatchQueue.main.asyncAfter(deadline: .now() + currentDelay) {
+                        let pb = NSPasteboard.general
+                        pb.clearContents()
+                        pb.writeObjects([url as NSURL])
+                        Self.simulateCmdV()
+                    }
+                    delay += 0.6
+                }
+            }
+
+            // Paste text last
+            if !text.isEmpty {
+                let textDelay = delay
+                DispatchQueue.main.asyncAfter(deadline: .now() + textDelay) {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(text, forType: .string)
+                    Self.simulateCmdV()
+                }
+            }
+        }
+    }
+
+    /// Stacked app icon button for the main input toolbar.
+    /// Uses popover matching the saved card style. Rendered outside conditionals
+    /// so the popover isn't destroyed by SwiftUI view identity changes.
+    @ViewBuilder
+    private func inputAppIconStack() -> some View {
+        let apps = runningAIApps
+        let visibleApps = Array(apps.prefix(3))
+        let count = visibleApps.count
+
+        Button {
+            inputSentAppIds = []
+            showInputAppPicker.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                ZStack {
+                    ForEach(Array(visibleApps.enumerated().reversed()), id: \.element.id) { index, app in
+                        Group {
+                            if let nsImage = app.app.icon {
+                                Image(nsImage: nsImage)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                            } else {
+                                Image(systemName: app.icon)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .frame(width: 15, height: 15)
+                                    .background(Color.white.opacity(0.1))
+                            }
+                        }
+                        .frame(width: 15, height: 15)
+                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .stroke(Color.black.opacity(0.6), lineWidth: 0.5)
+                        )
+                        .shadow(color: .black.opacity(0.25), radius: 0.5, y: 0.5)
+                        .offset(
+                            x: CGFloat(index) * (isInputStackHovered ? 5 : 3),
+                            y: CGFloat(index) * (isInputStackHovered ? 0 : -1.5)
+                        )
+                        .zIndex(Double(count - index))
+                    }
+                }
+                .frame(
+                    width: CGFloat(max(count - 1, 0)) * (isInputStackHovered ? 5 : 3) + 15,
+                    height: 18,
+                    alignment: .leading
+                )
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundColor(.white.opacity(0.4))
+            }
+            .padding(.horizontal, 5)
+            .frame(height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.1))
+            )
+            .animation(.easeInOut(duration: 0.12), value: isInputStackHovered)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isInputStackHovered = hovering
+            if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
+        .help("Send to app")
+        .popover(isPresented: $showInputAppPicker, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
+                    Button {
+                        sendInputToApp(app)
+                        withAnimation(.easeInOut(duration: 0.12)) {
+                            _ = inputSentAppIds.insert(app.id)
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            showInputAppPicker = false
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if let nsImage = app.app.icon {
+                                Image(nsImage: nsImage)
+                                    .resizable()
+                                    .frame(width: 20, height: 20)
+                            } else {
+                                Image(systemName: app.icon)
+                                    .frame(width: 20, height: 20)
+                            }
+                            Text(app.name)
+                                .font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            if inputSentAppIds.contains(app.id) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.green)
+                            } else if index < 3 {
+                                Text("⌘\(index + 1)")
+                                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.3))
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(hoveredInputAppId == app.id ? Color.primary.opacity(0.1) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        hoveredInputAppId = hovering ? app.id : nil
+                        if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .frame(minWidth: 170)
+        }
+        .onChange(of: showInputAppPicker) { _, isShowing in
+            if !isShowing { hoveredInputAppId = nil }
+            vm.isAppPickerPopoverActive = isShowing
         }
     }
 
@@ -1607,8 +2638,8 @@ struct PromptManagerView: View {
         let list = PromptList(name: name)
         withAnimation(.smooth(duration: 0.12)) {
             promptLists.append(list)
-            activeTab = .custom(list.id)
         }
+        selectTab(.custom(list.id))
         newListName = ""
     }
 
@@ -1628,9 +2659,9 @@ struct PromptManagerView: View {
                 savedPrompts[i].isSaved = true
             }
             promptLists.removeAll { $0.id == listId }
-            if case .custom(let id) = activeTab, id == listId {
-                activeTab = .saved
-            }
+        }
+        if case .custom(let id) = activeTab, id == listId {
+            selectTab(.saved)
         }
     }
 }
@@ -1736,6 +2767,7 @@ struct PromptCard: View {
     let onTap: () -> Void
     let onPin: () -> Void
     let onDelete: () -> Void
+    let onCopy: () -> Void
     let onEdit: () -> Void
     let onSaveEdit: () -> Void
     let onCancelEdit: () -> Void
@@ -1743,16 +2775,24 @@ struct PromptCard: View {
     let onToggleSave: () -> Void
     let onMoveToList: (UUID?) -> Void
     let onRemoveImage: (String) -> Void
+    let onUseTemplate: () -> Void
 
     @EnvironmentObject var vm: DynamicIslandViewModel
 
     @State private var isSaveButtonHovered = false
+    @State private var isCopyButtonHovered = false
+    @State private var isEditButtonHovered = false
+    @State private var isTemplateButtonHovered = false
     @State private var isCardHovered = false
     @State private var isStackHovered = false
     @State private var showAppPicker = false
     @State private var sentAppIds: Set<String> = []
     @State private var hoveredAppId: String?
     @FocusState private var isEditFocused: Bool
+
+    private var hasTemplateSlots: Bool {
+        prompt.content.range(of: "\\{\\{[^}]+\\}\\}", options: .regularExpression) != nil
+    }
 
     private var relativeLastUsed: String? {
         guard let date = prompt.lastUsedDate else { return nil }
@@ -1765,130 +2805,239 @@ struct PromptCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 8) {
-                if prompt.isPinned && !isExpanded {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.4))
-                }
+            if isExpanded {
+                // EXPANDED: TextEditor + images below — compact like Cursor's queue
+                VStack(alignment: .leading, spacing: 4) {
+                    TextEditor(text: $editText)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.white.opacity(0.9))
+                        .lineSpacing(2)
+                        .scrollContentBackground(.hidden)
+                        .scrollIndicators(.never)
+                        .focused($isEditFocused)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .padding(.top, 2)
+                        .onAppear { isEditFocused = true }
 
-                Text(prompt.content)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.white.opacity(0.85))
-                    .lineSpacing(3)
-                    .lineLimit(isExpanded ? nil : 4)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                // Quick actions — visible on card hover
-                if !isExpanded && (isCardHovered || showAppPicker) {
-                    HStack(spacing: 2) {
-                        appIconStack(apps: runningAIApps, onSelect: onSendToApp)
-
-                        Button(action: { onToggleSave() }) {
-                            Image(systemName: prompt.isSaved ? "bookmark.fill" : "bookmark")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(prompt.isSaved ? .yellow.opacity(0.6) : .white.opacity(0.5))
-                                .frame(width: 28, height: 28)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(Color.white.opacity(isSaveButtonHovered ? 0.1 : 0))
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            withAnimation(.easeInOut(duration: 0.1)) { isSaveButtonHovered = hovering }
-                        }
-                        .pointerCursor()
-                        .help(prompt.isSaved ? "Move to Recent" : "Save")
-                    }
-                    // Block card's onTapGesture from swallowing button taps
-                    .onTapGesture {}
-                    .transition(.opacity)
-                }
-
-
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 16)
-            .frame(minHeight: isExpanded ? 0 : 80)
-
-            // Attachment thumbnails
-            if !prompt.imageFileNames.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(prompt.imageFileNames, id: \.self) { fileName in
-                            ZStack(alignment: .topTrailing) {
-                                if PromptImageManager.isImageFile(fileName), let image = prompt.getImage(named: fileName) {
-                                    Image(nsImage: image)
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fill)
-                                        .frame(
-                                            width: isExpanded ? 80 : 36,
-                                            height: isExpanded ? 80 : 36
-                                        )
-                                        .clipShape(RoundedRectangle(cornerRadius: isExpanded ? 8 : 4, style: .continuous))
-                                } else {
-                                    // Non-image file
-                                    VStack(spacing: 2) {
-                                        Image(systemName: "doc.fill")
-                                            .font(.system(size: isExpanded ? 22 : 14))
-                                            .foregroundColor(.white.opacity(0.7))
-                                        if isExpanded {
-                                            Text(fileName.count > 12 ? String(fileName.prefix(10)) + "…" : fileName)
-                                                .font(.system(size: 8))
-                                                .foregroundColor(.white.opacity(0.5))
-                                                .lineLimit(1)
+                    // Larger thumbnails below text when editing
+                    if !prompt.imageFileNames.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                ForEach(prompt.imageFileNames, id: \.self) { fileName in
+                                    ZStack(alignment: .topTrailing) {
+                                        if PromptImageManager.isImageFile(fileName), let image = prompt.getImage(named: fileName) {
+                                            Image(nsImage: image)
+                                                .resizable()
+                                                .aspectRatio(contentMode: .fill)
+                                                .frame(width: 52, height: 52)
+                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        } else {
+                                            VStack(spacing: 2) {
+                                                Image(systemName: "doc.fill")
+                                                    .font(.system(size: 16))
+                                                    .foregroundColor(.white.opacity(0.7))
+                                                Text(fileName.count > 12 ? String(fileName.prefix(10)) + "…" : fileName)
+                                                    .font(.system(size: 8))
+                                                    .foregroundColor(.white.opacity(0.5))
+                                                    .lineLimit(1)
+                                            }
+                                            .frame(width: 52, height: 52)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(Color.white.opacity(0.08))
+                                            )
                                         }
-                                    }
-                                    .frame(
-                                        width: isExpanded ? 80 : 36,
-                                        height: isExpanded ? 80 : 36
-                                    )
-                                    .background(
-                                        RoundedRectangle(cornerRadius: isExpanded ? 8 : 4, style: .continuous)
-                                            .fill(Color.white.opacity(0.08))
-                                    )
-                                }
 
-                                if isExpanded {
-                                    Button(action: { onRemoveImage(fileName) }) {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 16))
-                                            .foregroundColor(.white.opacity(0.8))
-                                            .background(Circle().fill(Color.black.opacity(0.5)))
+                                        Button(action: { onRemoveImage(fileName) }) {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 16))
+                                                .foregroundColor(.white.opacity(0.8))
+                                                .background(Circle().fill(Color.black.opacity(0.5)))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .offset(x: 4, y: -4)
                                     }
-                                    .buttonStyle(.plain)
-                                    .offset(x: 4, y: -4)
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 8)
                 }
-                .animation(.smooth(duration: 0.12), value: isExpanded)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            } else {
+                // COLLAPSED: Square thumbnails left, text right, actions far right
+                HStack(alignment: .center, spacing: 8) {
+                    if prompt.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 8))
+                            .foregroundColor(.white.opacity(0.35))
+                    }
+
+                    // Small square image thumbnails
+                    if !prompt.imageFileNames.isEmpty {
+                        HStack(spacing: 3) {
+                            ForEach(prompt.imageFileNames.prefix(3), id: \.self) { fileName in
+                                if PromptImageManager.isImageFile(fileName), let image = prompt.getImage(named: fileName) {
+                                    Image(nsImage: image)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fill)
+                                        .frame(width: 24, height: 24)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                } else {
+                                    Image(systemName: "doc.fill")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.white.opacity(0.5))
+                                        .frame(width: 24, height: 24)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .fill(Color.white.opacity(0.08))
+                                        )
+                                }
+                            }
+                            if prompt.imageFileNames.count > 3 {
+                                Text("+\(prompt.imageFileNames.count - 3)")
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.35))
+                            }
+                        }
+                    }
+
+                    // Bookmark indicator
+                    if prompt.isSaved {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 8))
+                            .foregroundColor(.yellow.opacity(0.45))
+                    }
+
+                    // Single-line text
+                    Text(prompt.content.replacingOccurrences(of: "\n", with: " "))
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundColor(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    // Quick actions on hover
+                    if isCardHovered || showAppPicker {
+                        HStack(spacing: 2) {
+                            appIconStack(apps: runningAIApps, onSelect: onSendToApp)
+
+                            Button(action: { onCopy() }) {
+                                Image(systemName: "square.on.square")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.5))
+                                    .frame(width: 24, height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.white.opacity(isCopyButtonHovered ? 0.1 : 0))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                withAnimation(.easeInOut(duration: 0.1)) { isCopyButtonHovered = hovering }
+                            }
+                            .pointerCursor()
+                            .help("Copy")
+
+                            Button(action: { onEdit() }) {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.5))
+                                    .frame(width: 24, height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.white.opacity(isEditButtonHovered ? 0.1 : 0))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                withAnimation(.easeInOut(duration: 0.1)) { isEditButtonHovered = hovering }
+                            }
+                            .pointerCursor()
+                            .help("Edit")
+
+                            if hasTemplateSlots {
+                                Button(action: { onUseTemplate() }) {
+                                    Image(systemName: "rectangle.and.pencil.and.ellipsis")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.5))
+                                        .frame(width: 24, height: 24)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(Color.white.opacity(isTemplateButtonHovered ? 0.1 : 0))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { hovering in
+                                    withAnimation(.easeInOut(duration: 0.1)) { isTemplateButtonHovered = hovering }
+                                }
+                                .pointerCursor()
+                                .help("Use as template")
+                            }
+
+                            Button(action: { onToggleSave() }) {
+                                Image(systemName: prompt.isSaved ? "bookmark.fill" : "bookmark")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(prompt.isSaved ? .yellow.opacity(0.6) : .white.opacity(0.5))
+                                    .frame(width: 24, height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.white.opacity(isSaveButtonHovered ? 0.1 : 0))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                withAnimation(.easeInOut(duration: 0.1)) { isSaveButtonHovered = hovering }
+                            }
+                            .pointerCursor()
+                            .help(prompt.isSaved ? "Unsave" : "Save")
+                        }
+                        .onTapGesture {}
+                        .transition(.opacity)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
             }
 
-            // Expanded action bar
+            // Expanded action bar — always shown when expanded (editing is inline)
             if isExpanded {
-                if isEditing {
-                    editView
-                } else {
-                    actionBar
-                }
+                actionBar
             }
         }
         .animation(.smooth(duration: 0.1), value: isCardHovered)
-        .frame(minHeight: isExpanded ? 0 : 80, maxHeight: isExpanded ? .none : 180)
+        .frame(minHeight: isExpanded ? 0 : 32, maxHeight: isExpanded ? .none : 44)
         .clipped()
-        .promptGlass(cornerRadius: 14)
+        .background(
+            // Sky tint from when prompt was saved — fades in on hover
+            Group {
+                if let hour = prompt.skyHour {
+                    let sky = PromptItem.skyColors(for: hour)
+                    LinearGradient(
+                        colors: [sky.top.opacity(0.3), sky.bottom.opacity(0.18)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            }
+            .opacity(isCardHovered || isExpanded ? 1 : 0)
+        )
+        .background(
+            // Subtle base tint — barely visible when not hovered
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(isCardHovered || isExpanded ? 0.06 : 0.02))
+        )
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .scaleEffect(isCardHovered ? 1.015 : 1.0)
+        .shadow(
+            color: .black.opacity(isCardHovered ? 0.15 : 0),
+            radius: isCardHovered ? 8 : 0, x: 0, y: 2
+        )
+        .pointerCursor()
         .onTapGesture { onTap() }
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.1)) { isCardHovered = hovering }
-            if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            withAnimation(.easeOut(duration: 0.2)) { isCardHovered = hovering }
         }
         .onChange(of: showAppPicker) { _, isShowing in
             vm.isAppPickerPopoverActive = isShowing
@@ -1904,19 +3053,17 @@ struct PromptCard: View {
                 .frame(height: 0.5)
                 .padding(.horizontal, 10)
 
-            HStack(spacing: 0) {
+            HStack(spacing: 6) {
                 // Saved / Pin indicators
                 if prompt.isSaved {
                     Image(systemName: "bookmark.fill")
                         .font(.system(size: 9))
                         .foregroundColor(.yellow.opacity(0.5))
-                        .padding(.trailing, 2)
                 }
                 if prompt.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9))
                         .foregroundColor(.yellow.opacity(0.6))
-                        .padding(.trailing, 6)
                 }
 
                 // Metadata
@@ -1924,7 +3071,6 @@ struct PromptCard: View {
                     Text(lastUsed)
                         .font(.system(size: 10))
                         .foregroundColor(.white.opacity(0.2))
-                        .padding(.trailing, 4)
                 }
                 if prompt.useCount > 0 {
                     Text("\(prompt.useCount)x")
@@ -1937,8 +3083,11 @@ struct PromptCard: View {
                 // Send-to-app buttons
                 appIconStack(apps: runningAIApps, onSelect: onSendToApp)
 
-                // Edit
-                cardActionButton(icon: "pencil", help: "Edit") { onEdit() }
+                // Copy
+                cardActionButton(icon: "square.on.square", help: "Copy") { onCopy() }
+
+                // Done — save edits and collapse
+                cardActionButton(icon: "checkmark", help: "Done") { onSaveEdit() }
 
                 // Save / Unsave
                 cardActionButton(
@@ -1980,8 +3129,8 @@ struct PromptCard: View {
                     onDelete()
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
         }
     }
 
@@ -2077,7 +3226,7 @@ struct PromptCard: View {
                         Button {
                             onSelect(app)
                             withAnimation(.easeInOut(duration: 0.12)) {
-                                sentAppIds.insert(app.id)
+                                _ = sentAppIds.insert(app.id)
                             }
                             // Auto-dismiss after brief delay
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
@@ -2110,7 +3259,7 @@ struct PromptCard: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .fill(hoveredAppId == app.id ? Color.primary.opacity(0.1) : Color.clear)
                             )
                             .contentShape(Rectangle())
@@ -2127,6 +3276,7 @@ struct PromptCard: View {
                     }
                 }
                 .padding(.vertical, 4)
+                .padding(.horizontal, 4)
                 .frame(minWidth: 160)
             }
         }

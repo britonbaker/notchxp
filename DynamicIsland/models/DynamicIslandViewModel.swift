@@ -295,7 +295,6 @@ class DynamicIslandViewModel: NSObject, ObservableObject {
 
     func open() {
         let targetSize = calculateDynamicNotchSize()
-
         guard let delegate = AppDelegate.shared else { return }
         delegate.ensureWindowSize(
             addShadowPadding(to: targetSize, isMinimalistic: Defaults[.enableMinimalisticUI]),

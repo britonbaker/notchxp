@@ -231,6 +231,52 @@ enum ColorPickerDisplayMode: String, CaseIterable, Codable, Defaults.Serializabl
     }
 }
 
+enum PromptBubbleTheme: String, CaseIterable, Codable, Defaults.Serializable, Identifiable {
+    case sky
+    case ocean
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .sky: return "Sky"
+        case .ocean: return "Ocean"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .sky: return "Cloudy sky mood with day/night transitions."
+        case .ocean: return "Deep blue top-down water with drifting waves and a tiny passing boat."
+        }
+    }
+}
+
+enum WindowPlacementMode: String, CaseIterable, Codable, Defaults.Serializable, Identifiable {
+    case notch
+    case menuBarDropDown
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .notch:
+            return "Notch"
+        case .menuBarDropDown:
+            return "Menu Bar Drop-Down"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .notch:
+            return "Open the app in the notch area at the top center."
+        case .menuBarDropDown:
+            return "Open the app below the top-right menu bar area."
+        }
+    }
+}
+
 enum ThirdPartyDDCProvider: String, CaseIterable, Codable, Defaults.Serializable, Identifiable {
     case betterDisplay
     case lunar
@@ -588,6 +634,7 @@ extension Defaults.Keys {
     static let enableHaptics = Key<Bool>("enableHaptics", default: false)
     static let openNotchOnHover = Key<Bool>("openNotchOnHover", default: true)
 	static let extendHoverArea = Key<Bool>("extendHoverArea", default: true)
+    static let windowPlacementMode = Key<WindowPlacementMode>("windowPlacementMode", default: .notch)
     static let externalDisplayStyle = Key<ExternalDisplayStyle>(
         "externalDisplayStyle",
         default: .notch
@@ -772,6 +819,7 @@ extension Defaults.Keys {
     static let enableThinkingMode = Key<Bool>("enableThinkingMode", default: false)
     static let localModelEndpoint = Key<String>("localModelEndpoint", default: "http://localhost:11434")
     static let removePromptAfterSend = Key<Bool>("removePromptAfterSend", default: false)
+    static let promptBubbleTheme = Key<PromptBubbleTheme>("promptBubbleTheme", default: .sky)
 
     // MARK: Third-Party Extensions
     

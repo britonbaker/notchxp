@@ -21,7 +21,6 @@
  */
 
 import SwiftUI
-import Defaults
 
 struct TabModel: Identifiable {
     let id: String
@@ -43,31 +42,10 @@ struct TabModel: Identifiable {
 
 struct TabSelectionView: View {
     @ObservedObject var coordinator = DynamicIslandViewCoordinator.shared
-    @Default(.enableTimerFeature) var enableTimerFeature
-    @Default(.enableStatsFeature) var enableStatsFeature
-    @Default(.timerDisplayMode) var timerDisplayMode
-    @Default(.enableMinimalisticUI) private var enableMinimalisticUI
     @Namespace var animation
     
     private var tabs: [TabModel] {
-        var tabsArray: [TabModel] = []
-
-        if homeTabVisible {
-            tabsArray.append(TabModel(label: "Home", icon: "square.on.square", view: .home))
-        }
-
-
-        
-        if enableTimerFeature && timerDisplayMode == .tab {
-            tabsArray.append(TabModel(label: "Timer", icon: "timer", view: .timer))
-        }
-
-        // Stats tab only shown when stats feature is enabled
-        if Defaults[.enableStatsFeature] {
-            tabsArray.append(TabModel(label: "Stats", icon: "chart.xyaxis.line", view: .stats))
-        }
-
-        return tabsArray
+        [TabModel(label: "Home", icon: "square.on.square", view: .home)]
     }
     var body: some View {
         HStack(spacing: 0) {
@@ -99,10 +77,6 @@ struct TabSelectionView: View {
         .onAppear {
             ensureValidSelection(with: tabs)
         }
-    }
-
-    private var homeTabVisible: Bool {
-        false
     }
 
     private func isSelected(_ tab: TabModel) -> Bool {

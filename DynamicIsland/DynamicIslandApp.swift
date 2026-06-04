@@ -27,10 +27,24 @@ import SkyLightWindow
 struct DynamicNotchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @Default(.menubarIcon) var showMenuBarIcon
+    @Default(.windowPlacementMode) var windowPlacementMode
     @Environment(\.openWindow) var openWindow
 
+    private var swiftUIMenuBarInsertion: Binding<Bool> {
+        Binding(
+            get: { showMenuBarIcon && windowPlacementMode != .menuBarDropDown },
+            set: { newValue in
+                // Ignore SwiftUI write-backs while drop-down mode is active;
+                // otherwise MenuBarExtra teardown can incorrectly persist the
+                // user setting to false and hide all menu bar entry points.
+                guard windowPlacementMode != .menuBarDropDown else { return }
+                showMenuBarIcon = newValue
+            }
+        )
+    }
+
     var body: some Scene {
-        MenuBarExtra("dynamic.island", systemImage: "square.on.square", isInserted: $showMenuBarIcon) {
+        MenuBarExtra("dynamic.island", systemImage: "square.on.square", isInserted: swiftUIMenuBarInsertion) {
             Button("Settings") {
                 SettingsWindowController.shared.showWindow()
             }
@@ -75,12 +89,15 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 }
 
 extension AppDelegate {
+    private static weak var _shared: AppDelegate?
+
     static var shared: AppDelegate? {
-        NSApplication.shared.delegate as? AppDelegate
+        _shared ?? NSApplication.shared.delegate as? AppDelegate
     }
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate {
+    private let promptOnlyMode = true
     var statusItem: NSStatusItem?
     var windows: [NSScreen: NSWindow] = [:]
     var viewModels: [NSScreen: DynamicIslandViewModel] = [:]
@@ -101,6 +118,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var optionalShortcutHandlersRegistered = false
     private weak var focusWithoutDevToolsMenuItem: NSMenuItem?
     private weak var focusUseDevToolsMenuItem: NSMenuItem?
+    private var statusMenu: NSMenu?
+    private var dropDownOutsideClickGlobalMonitor: Any?
+    private var dropDownOutsideClickLocalMonitor: Any?
+    private var ignoreOutsideClickUntil: Date = .distantPast
+    private var pendingDropDownHideWorkItem: DispatchWorkItem?
     
     // Debouncing mechanism for window size updates
     private var windowSizeUpdateWorkItem: DispatchWorkItem?
@@ -227,19 +249,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if changeAlpha {
             window.alphaValue = 0
         }
-        
-        // Use the same centering logic as updateWindowSizeIfNeeded()
-        let screenFrame = screen.frame
-        let centerX = screenFrame.origin.x + (screenFrame.width / 2)
-        let newX = centerX - (window.frame.width / 2)
-        let newY = screenFrame.origin.y + screenFrame.height - window.frame.height
+
+        let origin = windowOrigin(for: screen, size: window.frame.size)
         
         window.setFrame(NSRect(
-            x: newX,
-            y: newY,
+            x: origin.x,
+            y: origin.y,
             width: window.frame.width,
             height: window.frame.height
         ), display: false)
+
+        if shouldShowWindow(window, on: screen) {
+            // Ensure the window is ordered to the front so it's actually visible
+            window.orderFrontRegardless()
+        } else {
+            window.orderOut(nil)
+        }
         
         if changeAlpha {
             window.alphaValue = 1
@@ -339,19 +364,240 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Clamp width to screen width so the notch never extends beyond screen edges on scaled displays
         let clampedWidth = min(size.width, screenFrame.width)
         let clampedHeight = min(size.height, screenFrame.height)
-        let centerX = screenFrame.midX
-        let newX = centerX - (clampedWidth / 2)
-        let newY = screenFrame.origin.y + screenFrame.height - clampedHeight
-        let targetFrame = NSRect(x: newX, y: newY, width: clampedWidth, height: clampedHeight)
+        let targetSize = CGSize(width: clampedWidth, height: clampedHeight)
+        let origin = windowOrigin(for: screen, size: targetSize)
+        let targetFrame = NSRect(x: origin.x, y: origin.y, width: clampedWidth, height: clampedHeight)
 
-        window.setFrame(targetFrame, display: true)
+        if animated {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.24
+                window.animator().setFrame(targetFrame, display: true)
+            }
+        } else {
+            window.setFrame(targetFrame, display: true)
+        }
     }
 
     private func shouldAnimateResize(for newSize: CGSize) -> Bool {
         return true
     }
+
+    private func shouldShowWindow(_ window: NSWindow, on screen: NSScreen) -> Bool {
+        guard Defaults[.windowPlacementMode] == .menuBarDropDown else { return true }
+        if Defaults[.showOnAllDisplays] {
+            return viewModels[screen]?.notchState == .open
+        }
+        return vm.notchState == .open
+    }
+
+    private func isMenuBarDropDownOpen() -> Bool {
+        if Defaults[.showOnAllDisplays] {
+            return viewModels.values.contains { $0.notchState == .open }
+        }
+        return vm.notchState == .open
+    }
+
+    private func closeMenuBarDropDownWindows(animatedHide: Bool = true) {
+        pendingDropDownHideWorkItem?.cancel()
+        pendingDropDownHideWorkItem = nil
+
+        if Defaults[.showOnAllDisplays] {
+            for model in viewModels.values {
+                model.close()
+            }
+            let hideWindows = { [weak self] in
+                guard let self else { return }
+                for window in self.windows.values {
+                    window.orderOut(nil)
+                }
+            }
+            if animatedHide {
+                let workItem = DispatchWorkItem {
+                    hideWindows()
+                }
+                pendingDropDownHideWorkItem = workItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: workItem)
+            } else {
+                hideWindows()
+            }
+        } else {
+            vm.close()
+            let hideWindow = { [weak self] in
+                self?.window?.orderOut(nil)
+            }
+            if animatedHide {
+                let workItem = DispatchWorkItem {
+                    hideWindow()
+                }
+                pendingDropDownHideWorkItem = workItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: workItem)
+            } else {
+                hideWindow()
+            }
+        }
+    }
+
+    private func activateAndFocusDropDownWindows() {
+        NSApp.activate(ignoringOtherApps: true)
+        if Defaults[.showOnAllDisplays] {
+            windows.values.first?.makeKeyAndOrderFront(nil)
+        } else {
+            window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func targetDropDownScreen() -> NSScreen? {
+        let mousePoint = NSEvent.mouseLocation
+        if let screenAtPointer = windows.keys.first(where: { $0.frame.contains(mousePoint) }) {
+            return screenAtPointer
+        }
+        return windows.keys.first ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func pointIsInsideAnyDropDownWindow(_ point: NSPoint) -> Bool {
+        if Defaults[.showOnAllDisplays] {
+            for window in windows.values where window.isVisible {
+                if window.frame.contains(point) { return true }
+            }
+            return false
+        }
+        guard let window, window.isVisible else { return false }
+        return window.frame.contains(point)
+    }
+
+    private func updateDropDownOutsideClickMonitoring() {
+        let shouldMonitor = Defaults[.windowPlacementMode] == .menuBarDropDown && isMenuBarDropDownOpen()
+        if shouldMonitor {
+            installDropDownOutsideClickMonitoringIfNeeded()
+        } else {
+            removeDropDownOutsideClickMonitoring()
+        }
+    }
+
+    private func installDropDownOutsideClickMonitoringIfNeeded() {
+        if dropDownOutsideClickGlobalMonitor == nil {
+            dropDownOutsideClickGlobalMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown]
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleDropDownOutsideClick()
+                }
+            }
+        }
+
+        if dropDownOutsideClickLocalMonitor == nil {
+            dropDownOutsideClickLocalMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown]
+            ) { [weak self] event in
+                self?.handleDropDownOutsideClick()
+                return event
+            }
+        }
+    }
+
+    private func removeDropDownOutsideClickMonitoring() {
+        if let monitor = dropDownOutsideClickGlobalMonitor {
+            NSEvent.removeMonitor(monitor)
+            dropDownOutsideClickGlobalMonitor = nil
+        }
+        if let monitor = dropDownOutsideClickLocalMonitor {
+            NSEvent.removeMonitor(monitor)
+            dropDownOutsideClickLocalMonitor = nil
+        }
+    }
+
+    private func handleDropDownOutsideClick() {
+        guard Defaults[.windowPlacementMode] == .menuBarDropDown else { return }
+        guard isMenuBarDropDownOpen() else { return }
+        guard Date() >= ignoreOutsideClickUntil else { return }
+        let point = NSEvent.mouseLocation
+        guard !pointIsInsideAnyDropDownWindow(point) else { return }
+        closeMenuBarDropDownWindows(animatedHide: true)
+        updateDropDownOutsideClickMonitoring()
+    }
+
+    @MainActor
+    func toggleWindowFromMenuBar() {
+        pendingDropDownHideWorkItem?.cancel()
+        pendingDropDownHideWorkItem = nil
+
+        if Defaults[.showOnAllDisplays] {
+            let hasOpenWindow = viewModels.values.contains { $0.notchState == .open }
+            if hasOpenWindow {
+                closeMenuBarDropDownWindows(animatedHide: true)
+            } else {
+                // Ignore the click used to open the drop-down so it does not
+                // immediately register as an outside click and close.
+                ignoreOutsideClickUntil = Date().addingTimeInterval(0.65)
+                adjustWindowPosition(changeAlpha: false)
+                let targetScreen = targetDropDownScreen()
+                for (screen, model) in viewModels {
+                    if screen == targetScreen {
+                        model.open()
+                    } else {
+                        model.close()
+                    }
+                }
+                for (screen, window) in windows {
+                    if screen == targetScreen {
+                        window.orderFrontRegardless()
+                    } else {
+                        window.orderOut(nil)
+                    }
+                }
+                if let targetScreen, let targetWindow = windows[targetScreen] {
+                    NSApp.activate(ignoringOtherApps: true)
+                    targetWindow.makeKeyAndOrderFront(nil)
+                } else {
+                    activateAndFocusDropDownWindows()
+                }
+            }
+            updateDropDownOutsideClickMonitoring()
+            return
+        }
+
+        if vm.notchState == .open {
+            closeMenuBarDropDownWindows(animatedHide: true)
+        } else {
+            // Ignore the click used to open the drop-down so it does not
+            // immediately register as an outside click and close.
+            ignoreOutsideClickUntil = Date().addingTimeInterval(0.65)
+            adjustWindowPosition(changeAlpha: false)
+            vm.open()
+            window?.orderFrontRegardless()
+            activateAndFocusDropDownWindows()
+        }
+        updateDropDownOutsideClickMonitoring()
+    }
+
+    private func windowOrigin(for screen: NSScreen, size: CGSize) -> CGPoint {
+        let screenFrame = screen.frame
+        switch Defaults[.windowPlacementMode] {
+        case .notch:
+            let centerX = screenFrame.midX
+            return CGPoint(
+                x: centerX - (size.width / 2),
+                y: screenFrame.maxY - size.height
+            )
+        case .menuBarDropDown:
+            let visibleFrame = screen.visibleFrame
+            let horizontalPadding: CGFloat = 12
+            let verticalPadding: CGFloat = 6
+            let x = max(
+                visibleFrame.minX + horizontalPadding,
+                min(visibleFrame.maxX - size.width - horizontalPadding, screenFrame.maxX - size.width - horizontalPadding)
+            )
+            let y = max(
+                visibleFrame.minY,
+                visibleFrame.maxY - size.height - verticalPadding
+            )
+            return CGPoint(x: x, y: y)
+        }
+    }
     
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppDelegate._shared = self
+
         // Register as Services provider for "Save to NotchXP" context menu item
         NSApp.servicesProvider = self
         NSApp.registerServicesMenuSendTypes([.string], returnTypes: [])
@@ -374,15 +620,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
         
-        // Initialize idle animations (load bundled + built-in face)
-        idleAnimationManager.initializeDefaultAnimations()
+        // Initialize idle animations only for full-feature mode.
+        if !promptOnlyMode {
+            idleAnimationManager.initializeDefaultAnimations()
+        }
 
         applySelectedAppIcon()
         installTopMenuItemsIfNeeded()
+        updateMenuBarStatusItemMode()
 
         Defaults.publisher(.focusMonitoringMode, options: [])
             .sink { [weak self] _ in
                 self?.updateFocusMenuState()
+            }
+            .store(in: &cancellables)
+
+        Defaults.publisher(.menubarIcon, options: [])
+            .sink { [weak self] _ in
+                self?.updateMenuBarStatusItemMode()
+            }
+            .store(in: &cancellables)
+
+        Defaults.publisher(.windowPlacementMode, options: [])
+            .sink { [weak self] _ in
+                self?.updateMenuBarStatusItemMode()
             }
             .store(in: &cancellables)
         
@@ -403,44 +664,46 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
         
-        // Observe stats settings changes - use debounced updates
-        Defaults.publisher(.enableStatsFeature, options: []).sink { [weak self] _ in
-            self?.debouncedUpdateWindowSize()
-        }.store(in: &cancellables)
-        
-        Defaults.publisher(.showCpuGraph, options: []).sink { [weak self] _ in
-            self?.debouncedUpdateWindowSize()
-        }.store(in: &cancellables)
-        
-        Defaults.publisher(.showMemoryGraph, options: []).sink { [weak self] _ in
-            self?.debouncedUpdateWindowSize()
-        }.store(in: &cancellables)
-        
-        Defaults.publisher(.showGpuGraph, options: []).sink { [weak self] _ in
-            self?.debouncedUpdateWindowSize()
-        }.store(in: &cancellables)
-        
-        Defaults.publisher(.showNetworkGraph, options: []).sink { [weak self] _ in
-            self?.debouncedUpdateWindowSize()
-        }.store(in: &cancellables)
-        
-        Defaults.publisher(.showDiskGraph, options: []).sink { [weak self] _ in
-            self?.debouncedUpdateWindowSize()
-        }.store(in: &cancellables)
-
-        Defaults.publisher(.openNotchWidth, options: []).sink { [weak self] _ in
-            self?.debouncedUpdateWindowSize()
-        }.store(in: &cancellables)
-
-        MemoryUsageMonitor.shared.startMonitoring()
-
-        TimerManager.shared.$activeSource
-            .combineLatest(TimerManager.shared.$isTimerActive)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
+        if !promptOnlyMode {
+            // Observe stats settings changes - use debounced updates
+            Defaults.publisher(.enableStatsFeature, options: []).sink { [weak self] _ in
                 self?.debouncedUpdateWindowSize()
-            }
-            .store(in: &cancellables)
+            }.store(in: &cancellables)
+            
+            Defaults.publisher(.showCpuGraph, options: []).sink { [weak self] _ in
+                self?.debouncedUpdateWindowSize()
+            }.store(in: &cancellables)
+            
+            Defaults.publisher(.showMemoryGraph, options: []).sink { [weak self] _ in
+                self?.debouncedUpdateWindowSize()
+            }.store(in: &cancellables)
+            
+            Defaults.publisher(.showGpuGraph, options: []).sink { [weak self] _ in
+                self?.debouncedUpdateWindowSize()
+            }.store(in: &cancellables)
+            
+            Defaults.publisher(.showNetworkGraph, options: []).sink { [weak self] _ in
+                self?.debouncedUpdateWindowSize()
+            }.store(in: &cancellables)
+            
+            Defaults.publisher(.showDiskGraph, options: []).sink { [weak self] _ in
+                self?.debouncedUpdateWindowSize()
+            }.store(in: &cancellables)
+
+            Defaults.publisher(.openNotchWidth, options: []).sink { [weak self] _ in
+                self?.debouncedUpdateWindowSize()
+            }.store(in: &cancellables)
+
+            MemoryUsageMonitor.shared.startMonitoring()
+
+            TimerManager.shared.$activeSource
+                .combineLatest(TimerManager.shared.$isTimerActive)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in
+                    self?.debouncedUpdateWindowSize()
+                }
+                .store(in: &cancellables)
+        }
 
         Defaults.publisher(.enableShortcuts, options: []).sink { [weak self] change in
             Task { @MainActor [weak self] in
@@ -459,6 +722,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Observe minimalistic UI setting changes - trigger window resize
         Defaults.publisher(.enableMinimalisticUI, options: []).sink { [weak self] _ in
             // Update window size IMMEDIATELY (no debouncing) to prevent position shift
+            self?.updateWindowSizeIfNeeded()
+        }.store(in: &cancellables)
+
+        Defaults.publisher(.windowPlacementMode, options: []).sink { [weak self] _ in
+            self?.adjustWindowPosition(changeAlpha: true)
             self?.updateWindowSizeIfNeeded()
         }.store(in: &cancellables)
         
@@ -640,11 +908,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         updateFeatureShortcutAvailability()
 
         if !Defaults[.showOnAllDisplays] {
-            let viewModel = self.vm
-            let window = createDynamicIslandWindow(
-                for: NSScreen.main ?? NSScreen.screens.first!, with: viewModel)
-            self.window = window
-            adjustWindowPosition(changeAlpha: true)
+            if let screen = NSScreen.main ?? NSScreen.screens.first {
+                let viewModel = self.vm
+                let window = createDynamicIslandWindow(for: screen, with: viewModel)
+                self.window = window
+                adjustWindowPosition(changeAlpha: true)
+            }
         } else {
             adjustWindowPosition(changeAlpha: true)
         }
@@ -906,13 +1175,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }) {
                 coordinator.selectedScreen = coordinator.preferredScreen
                 selectedScreen = preferredScreen
-            } else if Defaults[.automaticallySwitchDisplay], let mainScreen = NSScreen.main {
-                coordinator.selectedScreen = mainScreen.localizedName
-                selectedScreen = mainScreen
+            } else if let fallbackScreen = NSScreen.main ?? NSScreen.screens.first {
+                coordinator.selectedScreen = fallbackScreen.localizedName
+                selectedScreen = fallbackScreen
             } else {
-                if let window = window {
-                    window.alphaValue = 0
-                }
                 return
             }
             
@@ -939,6 +1205,74 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             window?.orderFrontRegardless()
         }
+    }
+
+    private func updateMenuBarStatusItemMode() {
+        let shouldUseStatusItem = Defaults[.windowPlacementMode] == .menuBarDropDown
+        if shouldUseStatusItem {
+            installMenuBarStatusItemIfNeeded()
+        } else {
+            removeMenuBarStatusItem()
+        }
+        updateDropDownOutsideClickMonitoring()
+    }
+
+    private func installMenuBarStatusItemIfNeeded() {
+        if statusItem == nil {
+            statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        }
+        guard let statusItem, let button = statusItem.button else { return }
+
+        let image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: "NotchXP")
+        image?.isTemplate = true
+        button.image = image
+        button.action = #selector(handleStatusItemClick(_:))
+        button.target = self
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Toggle NotchXP", action: #selector(handleToggleFromStatusItem), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Settings", action: #selector(handleSettingsFromStatusItem), keyEquivalent: ","))
+        menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q"))
+        menu.items.first?.target = self
+        menu.items.dropFirst(2).first?.target = self
+        statusMenu = menu
+    }
+
+    private func removeMenuBarStatusItem() {
+        guard let statusItem else { return }
+        NSStatusBar.system.removeStatusItem(statusItem)
+        self.statusItem = nil
+        self.statusMenu = nil
+    }
+
+    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
+        ignoreOutsideClickUntil = Date().addingTimeInterval(0.25)
+        guard let event = NSApp.currentEvent else {
+            toggleWindowFromMenuBar()
+            return
+        }
+
+        if event.type == .rightMouseUp {
+            guard let menu = statusMenu else { return }
+            statusItem?.menu = menu
+            sender.performClick(nil)
+            DispatchQueue.main.async { [weak self] in
+                self?.statusItem?.menu = nil
+            }
+            return
+        }
+
+        toggleWindowFromMenuBar()
+    }
+
+    @objc private func handleToggleFromStatusItem() {
+        toggleWindowFromMenuBar()
+    }
+
+    @objc private func handleSettingsFromStatusItem() {
+        SettingsWindowController.shared.showWindow()
     }
     
     @objc func showMenu() {

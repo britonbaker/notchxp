@@ -9,6 +9,10 @@
 	</dict>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>NotchXP needs screen recording permission to capture screenshots for the AI assistant feature.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>NotchXP uses your location to show real weather conditions in the sky background.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>NotchXP uses your location to show real weather conditions in the sky background.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>NotchXP needs microphone access to transcribe your voice into prompts.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

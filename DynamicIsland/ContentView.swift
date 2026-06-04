@@ -25,7 +25,6 @@ import Foundation
 import KeyboardShortcuts
 import SwiftUI
 import SwiftUIIntrospect
-import AtollExtensionKit
 #if canImport(AppKit)
 import AppKit
 #elseif canImport(UIKit)
@@ -62,6 +61,7 @@ struct ContentView: View {
     @Default(.showStandardMediaControls) var showStandardMediaControls
     @Default(.externalDisplayStyle) var externalDisplayStyle
     @Default(.hideNonNotchUntilHover) var hideNonNotchUntilHover
+    @Default(.windowPlacementMode) var windowPlacementMode
     
     // Dynamic sizing based on view type and graph count with smooth transitions
     var dynamicNotchSize: CGSize {
@@ -132,17 +132,9 @@ struct ContentView: View {
     @Default(.useModernCloseAnimation) var useModernCloseAnimation
     @Default(.enableMinimalisticUI) var enableMinimalisticUI
 
-    private static let musicControlLogFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        return formatter
-    }()
-
     private func logMusicControlEvent(_ message: String) {
-#if DEBUG
-        let timestamp = Self.musicControlLogFormatter.string(from: Date())
-        print("[MusicControl] \(timestamp): \(message)")
-#endif
+        // Intentionally no-op to keep console noise down.
+        _ = message
     }
 
     private func runAfter(_ delay: TimeInterval, _ action: @escaping @Sendable @MainActor () -> Void) {
@@ -270,6 +262,12 @@ struct ContentView: View {
     /// Resolves the clip/content shape per-screen: pill on non-notch screens
     /// when dynamic island mode is active, standard notch shape otherwise.
     private var resolvedClipShape: AnyShape {
+        if windowPlacementMode == .menuBarDropDown {
+            let radius = vm.notchState == .open
+                ? activeCornerRadiusInsets.opened.bottom
+                : activeCornerRadiusInsets.closed.bottom
+            return AnyShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        }
         if isDynamicIslandMode {
             return AnyShape(currentPillShape)
         }
@@ -320,7 +318,7 @@ struct ContentView: View {
             mainLayout
                 .conditionalModifier(!useModernCloseAnimation) { view in
                     let hoverAnimation = Animation.bouncy.speed(1.2)
-                    let notchStateAnimation = Animation.spring.speed(1.2)
+                    let notchStateAnimation = Animation.spring.speed(1.5)
                     return view
                         .animation(hoverAnimation, value: isHovering)
                         .animation(notchStateAnimation, value: vm.notchState)
@@ -329,7 +327,7 @@ struct ContentView: View {
                 }
                 .conditionalModifier(useModernCloseAnimation) { view in
                     let hoverAnimation = Animation.bouncy.speed(1.2)
-                    let openAnimation = Animation.spring(response: 0.42, dampingFraction: 0.8, blendDuration: 0)
+                    let openAnimation = Animation.spring(response: 0.30, dampingFraction: 0.86, blendDuration: 0)
                     let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
                     let notchAnimation = vm.notchState == .open ? openAnimation : closeAnimation
                     return view
@@ -387,6 +385,7 @@ struct ContentView: View {
                     }
                 })
                 .onChange(of: vm.notchState) { _, newState in
+                    hideMenuBarDropDownWindowsIfNeeded(for: newState)
                     // Update smart monitoring based on notch state
                     if enableStatsFeature {
                         let currentViewString = coordinator.currentView == .stats ? "stats" : "other"
@@ -503,8 +502,10 @@ struct ContentView: View {
             }
             enqueueMusicControlWindowSync(forceRefresh: true)
             startHiddenEdgeHoverPolling()
+
         }
         .onChange(of: vm.notchState) { _, state in
+            hideMenuBarDropDownWindowsIfNeeded(for: state)
             if state == .open {
                 suppressMusicControlWindowUpdates()
                 cancelMusicControlWindowSync()
@@ -597,90 +598,13 @@ struct ContentView: View {
       func NotchLayout() -> some View {
           VStack(alignment: .leading) {
               VStack(alignment: .leading) {
-                  if coordinator.firstLaunch {
-                      Spacer()
-                      HelloAnimation().frame(width: 200, height: 80).onAppear(perform: {
-                          vm.closeHello()
-                      })
-                      .padding(.top, 40)
-                      Spacer()
+                  if vm.notchState == .open {
+                      Color.clear
+                          .frame(height: max(24, vm.effectiveClosedNotchHeight))
                   } else {
-                        let hasMusicMetadata = !musicManager.songTitle.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty
-                            || !musicManager.artistName.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty
-                      let hasActiveMusicSnapshot: Bool = {
-                          if musicManager.isPlaying { return true }
-                          return !musicManager.isPlayerIdle && hasMusicMetadata
-                      }()
-                      let musicPairingEligible = vm.notchState == .closed
-                          && hasActiveMusicSnapshot
-                          && coordinator.musicLiveActivityEnabled
-                          && closedMusicContentEnabled
-                          && !vm.hideOnClosed
-                      let musicSecondary = resolveMusicSecondaryLiveActivity(isMusicPairingEligible: musicPairingEligible)
-                      let activeSneakPeekStyle = resolvedSneakPeekStyle()
-                      let expansionMatchesSecondary: Bool = {
-                          guard let musicSecondary else { return false }
-                          switch musicSecondary {
-                          case .timer:
-                              return coordinator.expandingView.type == .timer
-                          }
-                      }()
-                      let canShowMusicDuringExpansion = !coordinator.expandingView.show
-                          || coordinator.expandingView.type == .music
-                          || expansionMatchesSecondary
-
-                      if isSneakPeekVisibleOnCurrentScreen && Defaults[.inlineHUD] && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && !coordinator.sneakPeek.type.isExtensionPayload && ((coordinator.sneakPeek.type != .volume && coordinator.sneakPeek.type != .brightness && coordinator.sneakPeek.type != .backlight) || vm.notchState == .closed) {
-                          InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
-                              .transition(.opacity)
-                      } else if canShowMusicDuringExpansion && musicPairingEligible {
-                          MusicLiveActivity(secondary: musicSecondary)
-                      } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .timer) && vm.notchState == .closed && timerManager.isTimerActive && coordinator.timerLiveActivityEnabled && !vm.hideOnClosed {
-                          TimerLiveActivity()
-                      } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
-                          DynamicIslandFaceAnimation().animation(.interactiveSpring, value: musicManager.isPlayerIdle)
-                      } else if vm.notchState == .open {
-                          DynamicIslandHeader()
-                              .frame(height: max(24, vm.effectiveClosedNotchHeight))
-                       } else {
-                           Rectangle().fill(.clear).frame(width: vm.closedNotchSize.width - 20, height: vm.effectiveClosedNotchHeight)
-                       }
-                      
-                      if isSneakPeekVisibleOnCurrentScreen {
-                          if (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && !Defaults[.inlineHUD] && ((coordinator.sneakPeek.type != .volume && coordinator.sneakPeek.type != .brightness && coordinator.sneakPeek.type != .backlight) || vm.notchState == .closed) {
-                              SystemEventIndicatorModifier(eventType: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, sendEventBack: { _ in
-                                  //
-                              })
-                              .padding(.bottom, 10)
-                              .padding(.leading, 4)
-                              .padding(.trailing, 8)
-                          }
-                          // Old sneak peek music
-                          else if coordinator.sneakPeek.type == .music {
-                              if vm.notchState == .closed && !vm.hideOnClosed && activeSneakPeekStyle == .standard {
-                                  HStack(alignment: .center) {
-                                      Image(systemName: "music.note")
-                                      GeometryReader { geo in
-                                          MarqueeText(.constant(musicManager.songTitle + " - " + musicManager.artistName), textColor: .gray, minDuration: 1, frameWidth: geo.size.width)
-                                      }
-                                  }
-                                  .foregroundStyle(.gray)
-                                  .padding(.bottom, 10)
-                              }
-                          }
-                          // Timer sneak peek
-                          else if coordinator.sneakPeek.type == .timer {
-                              if !vm.hideOnClosed && activeSneakPeekStyle == .standard {
-                                  HStack(alignment: .center) {
-                                      Image(systemName: "timer")
-                                      GeometryReader { geo in
-                                          MarqueeText(.constant(timerManager.timerName + " - " + timerManager.formattedRemainingTime()), textColor: timerManager.timerColor, minDuration: 1, frameWidth: geo.size.width)
-                                      }
-                                  }
-                                  .foregroundStyle(timerManager.timerColor)
-                                  .padding(.bottom, 10)
-                              }
-                          }
-                      }
+                      Rectangle()
+                          .fill(.clear)
+                          .frame(width: vm.closedNotchSize.width - 20, height: vm.effectiveClosedNotchHeight)
                   }
               }
               .conditionalModifier(shouldFixSizeForSneakPeek()) { view in
@@ -691,20 +615,9 @@ struct ContentView: View {
               
               ZStack {
                   if vm.notchState == .open {
-                      Group {
-                          switch coordinator.currentView {
-                              case .home:
-                                  NotchHomeView()
-                              case .timer:
-                                  NotchTimerView()
-                              case .stats:
-                                  NotchStatsView()
-                              default:
-                                  NotchHomeView()
-                          }
-                      }
-                      .id(coordinator.currentView)
-                      .transition(tabSwitchTransition)
+                      NotchHomeView()
+                          .id(coordinator.currentView)
+                          .transition(tabSwitchTransition)
                   }
               }
               .zIndex(1)
@@ -715,7 +628,7 @@ struct ContentView: View {
           }
       }
 
-    private func extensionSneakPeekText(preferredTitle: String, preferredSubtitle: String?, descriptor: AtollLiveActivityDescriptor?) -> String {
+    private func extensionSneakPeekText(preferredTitle: String, preferredSubtitle: String?, descriptor: ExtensionLiveActivityDescriptor?) -> String {
         let trimmedPreferredTitle = preferredTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let descriptorTitle = descriptor?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Extension"
         let title = trimmedPreferredTitle.isEmpty ? descriptorTitle : trimmedPreferredTitle
@@ -983,8 +896,17 @@ struct ContentView: View {
 
     // MARK: - Private Methods
     private func openNotch() {
-        withAnimation(.bouncy.speed(1.2)) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86).speed(1.4)) {
             vm.open()
+        }
+    }
+
+    private func hideMenuBarDropDownWindowsIfNeeded(for state: NotchState) {
+        guard windowPlacementMode == .menuBarDropDown, state == .closed else { return }
+        DispatchQueue.main.async {
+            for window in NSApp.windows where window is DynamicIslandWindow {
+                window.orderOut(nil)
+            }
         }
     }
 
@@ -1093,6 +1015,17 @@ struct ContentView: View {
     
     /// Handle hover state changes with debouncing
     private func handleHover(_ hovering: Bool) {
+        if windowPlacementMode == .menuBarDropDown {
+            hoverTask?.cancel()
+            stopHoverClickMonitor()
+            if isHovering {
+                withAnimation(.bouncy.speed(1.2)) {
+                    isHovering = false
+                }
+            }
+            return
+        }
+
         hoverTask?.cancel()
 
         if hovering {
@@ -1164,7 +1097,11 @@ struct ContentView: View {
     }
 
     private func shouldPreventAutoClose() -> Bool {
-        coordinator.firstLaunch || hasAnyActivePopovers() || vm.isAutoCloseSuppressed || SharingStateManager.shared.preventNotchClose
+        coordinator.firstLaunch
+            || hasAnyActivePopovers()
+            || vm.isAutoCloseSuppressed
+            || SharingStateManager.shared.preventNotchClose
+            || windowPlacementMode == .menuBarDropDown
     }
     
     // Helper to prevent rapid haptic feedback
@@ -1456,16 +1393,8 @@ struct ContentView: View {
     }
 
     private func shouldShowMusicControlWindow() -> Bool {
-        guard musicControlWindowEnabled,
-              coordinator.musicLiveActivityEnabled,
-              standardMediaControlsActive,
-              vm.notchState == .closed,
-              !vm.hideOnClosed,
-              !isMusicControlWindowSuppressed else {
-            return false
-        }
-
-        return musicControlVisibilityIsActive()
+        // Prompt-only mode: disable the separate floating music control window.
+        false
     }
 
     private func scheduleMusicControlWindowSync(forceRefresh: Bool, delay: TimeInterval = 0, bypassSuppression: Bool = false) {

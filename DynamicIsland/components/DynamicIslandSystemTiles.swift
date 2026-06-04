@@ -71,9 +71,7 @@ func logout() {
         var error: NSDictionary?
         if let scriptObject = NSAppleScript(source: appleScript) {
             scriptObject.executeAndReturnError(&error)
-            if let error = error {
-                print("Error: \(error)")
-            }
+            _ = error
         }
     }
 }

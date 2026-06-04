@@ -91,14 +91,15 @@ class DynamicIslandViewCoordinator: ObservableObject {
     static let shared = DynamicIslandViewCoordinator()
     private var cancellables = Set<AnyCancellable>()
     
-    private static let tabOrder: [NotchViews] = [.home, .timer, .stats]
+    private static let tabOrder: [NotchViews] = [.home]
     
     /// Direction of the most recent tab switch (true = forward/right, false = backward/left)
     @Published var tabSwitchForward: Bool = true
     
     @Published var currentView: NotchViews = .home {
         didSet {
-            if Defaults[.enableMinimalisticUI] && currentView != .home {
+            // Prompt-only mode: keep navigation pinned to Home.
+            if currentView != .home {
                 currentView = .home
                 return
             }

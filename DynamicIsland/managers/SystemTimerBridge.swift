@@ -116,7 +116,7 @@ final class SystemTimerBridge {
     }
 
     private func logDebug(_ message: String) {
-        logger.debug("\(message, privacy: OSLogPrivacy.public)")
+        _ = message
     }
 
     private func logInfo(_ message: String) {
@@ -512,8 +512,6 @@ final class SystemTimerBridge {
             return
         }
         guard let message = payload["eventMessage"] as? String, !message.isEmpty else { return }
-
-        logDebug("Log event: \(message)")
 
         if message.contains("scheduled timers:") {
             handleScheduledTimersMessage(message)

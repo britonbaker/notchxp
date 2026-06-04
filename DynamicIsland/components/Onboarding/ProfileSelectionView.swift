@@ -266,7 +266,6 @@ func applyProfileSettings(_ profiles: Set<String>) {
     }
     
     
-    print("✅ Applied profile settings for: \(profiles.joined(separator: ", "))")
 }
 
 /// Returns `true` when the main screen has a physical notch (safe area insets > 0).
@@ -277,6 +276,6 @@ private func mainScreenHasNotch() -> Bool {
 
 #Preview {
     ProfileSelectionView(onContinue: { profiles in
-        print("Selected profiles: \(profiles)")
+        _ = profiles
     })
 }

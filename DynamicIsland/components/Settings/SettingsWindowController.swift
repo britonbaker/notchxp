@@ -81,22 +81,20 @@ class SettingsWindowController: NSWindowController {
         // Reassert regular window semantics in case any prior state mutated this window.
         window?.level = .normal
         window?.collectionBehavior = [.managed, .participatesInCycle]
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
         
         // If window is already visible, bring it to front properly
         if window?.isVisible == true {
-            NSApp.activate(ignoringOtherApps: true)
             window?.orderFrontRegardless()
             window?.makeKeyAndOrderFront(nil)
             return
         }
         
-        // Show the window with proper ordering
-        window?.orderFrontRegardless()
-        window?.makeKeyAndOrderFront(nil)
+        // Place and show with proper ordering
         window?.center()
-        
-        // Activate the app and ensure window gets focus
-        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()
         
         // Force window to front after activation
         DispatchQueue.main.async { [weak self] in

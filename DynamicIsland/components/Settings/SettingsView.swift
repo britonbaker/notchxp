@@ -630,6 +630,7 @@ struct SettingsView: View {
             SettingsSearchEntry(tab: .general, title: "External display style", keywords: ["dynamic island", "pill", "external display", "non-notch", "floating", "capsule"], highlightID: SettingsTab.general.highlightID(for: "External display style")),
             SettingsSearchEntry(tab: .general, title: "Hide until hovered", keywords: ["hide", "hover", "external", "non-notch", "auto hide", "slide"], highlightID: SettingsTab.general.highlightID(for: "Hide until hovered")),
             SettingsSearchEntry(tab: .general, title: "Notch display height", keywords: ["display height", "menu bar size"], highlightID: SettingsTab.general.highlightID(for: "Notch display height")),
+            SettingsSearchEntry(tab: .general, title: "Prompt bubble theme", keywords: ["theme", "ocean", "sky", "bubble background"], highlightID: SettingsTab.general.highlightID(for: "Prompt bubble theme")),
 
             // Live Activities
             SettingsSearchEntry(tab: .liveActivities, title: "Enable Screen Recording Detection", keywords: ["screen recording", "indicator"], highlightID: SettingsTab.liveActivities.highlightID(for: "Enable Screen Recording Detection")),
@@ -808,6 +809,8 @@ struct GeneralSettings: View {
     @Default(.reverseScrollGestures) var reverseScrollGestures
     @Default(.externalDisplayStyle) var externalDisplayStyle
     @Default(.hideNonNotchUntilHover) var hideNonNotchUntilHover
+    @Default(.windowPlacementMode) var windowPlacementMode
+    @Default(.promptBubbleTheme) var promptBubbleTheme
 
     private func highlightID(_ title: String) -> String {
         SettingsTab.general.highlightID(for: title)
@@ -869,6 +872,16 @@ struct GeneralSettings: View {
                     .settingsHighlight(id: highlightID("Clipboard History"))
                 Defaults.Toggle("Remove prompt after sending to app", key: .removePromptAfterSend)
                     .settingsHighlight(id: highlightID("Remove prompt after sending"))
+                Picker("Prompt bubble theme", selection: $promptBubbleTheme) {
+                    ForEach(PromptBubbleTheme.allCases) { theme in
+                        Text(theme.displayName)
+                            .tag(theme)
+                    }
+                }
+                .settingsHighlight(id: highlightID("Prompt bubble theme"))
+                Text(promptBubbleTheme.description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } header: {
                 Text("Prompt Manager")
             } footer: {
@@ -1048,6 +1061,16 @@ struct GeneralSettings: View {
             Defaults.Toggle("Hide until hovered on non-notch displays", key: .hideNonNotchUntilHover)
                 .settingsHighlight(id: highlightID("Hide until hovered"))
             Text("When enabled, the notch slides up and hides on external (non-notch) displays until you hover over it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Picker("Window placement", selection: $windowPlacementMode) {
+                ForEach(WindowPlacementMode.allCases) { mode in
+                    Text(mode.displayName)
+                        .tag(mode)
+                }
+            }
+            .settingsHighlight(id: highlightID("Window placement"))
+            Text(windowPlacementMode.description)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } header: {
@@ -3797,4 +3820,3 @@ struct SettingsPermissionCallout: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
-

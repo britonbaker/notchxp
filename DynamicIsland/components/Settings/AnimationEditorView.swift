@@ -479,10 +479,7 @@ struct AnimationEditorView: View {
             var overrides = Defaults[.animationTransformOverrides]
             overrides[existing.id.uuidString] = config
             Defaults[.animationTransformOverrides] = overrides
-            
-            print("✅ [AnimationEditor] Saved transform override for: \(existing.name)")
-            print("✅ [AnimationEditor] Override: \(config)")
-            
+
             // Force view refresh by updating selectedIdleAnimation if this is the selected one
             if Defaults[.selectedIdleAnimation]?.id == existing.id {
                 // Trigger refresh by re-setting the same animation

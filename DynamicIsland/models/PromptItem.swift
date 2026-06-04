@@ -1,6 +1,7 @@
 import AppKit
 import Defaults
 import Foundation
+import SwiftUI
 
 struct PromptItem: Codable, Identifiable, Defaults.Serializable, Hashable {
     var id: UUID = UUID()
@@ -13,6 +14,7 @@ struct PromptItem: Codable, Identifiable, Defaults.Serializable, Hashable {
     var isSaved: Bool = false  // false = recent/ephemeral (auto-deletes on copy), true = saved
     var listId: UUID?  // nil = no custom list assigned
     var imageFileNames: [String] = []
+    var skyHour: Int?  // Hour (0-23) when prompt was saved, for sky-tint on hover
 
     // MARK: - Image Storage
 
@@ -45,7 +47,7 @@ struct PromptItem: Codable, Identifiable, Defaults.Serializable, Hashable {
     // MARK: - Backward-Compatible Codable
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, content, createdDate, lastUsedDate, useCount, isPinned, isSaved, listId, imageFileNames
+        case id, title, content, createdDate, lastUsedDate, useCount, isPinned, isSaved, listId, imageFileNames, skyHour
     }
 
     init(title: String, content: String, createdDate: Date) {
@@ -66,6 +68,31 @@ struct PromptItem: Codable, Identifiable, Defaults.Serializable, Hashable {
         isSaved = try container.decodeIfPresent(Bool.self, forKey: .isSaved) ?? false
         listId = try container.decodeIfPresent(UUID.self, forKey: .listId)
         imageFileNames = try container.decodeIfPresent([String].self, forKey: .imageFileNames) ?? []
+        skyHour = try container.decodeIfPresent(Int.self, forKey: .skyHour)
+    }
+
+    /// Returns gradient colors representing the sky at the given hour (0-23).
+    static func skyColors(for hour: Int) -> (top: Color, bottom: Color) {
+        switch hour {
+        case 5:  // dawn
+            return (Color(red: 0.95, green: 0.65, blue: 0.45), Color(red: 0.55, green: 0.35, blue: 0.60))
+        case 6...7:  // sunrise
+            return (Color(red: 1.0, green: 0.75, blue: 0.40), Color(red: 0.45, green: 0.55, blue: 0.80))
+        case 8...10:  // morning
+            return (Color(red: 0.55, green: 0.78, blue: 1.0), Color(red: 0.30, green: 0.50, blue: 0.85))
+        case 11...14:  // midday
+            return (Color(red: 0.35, green: 0.65, blue: 1.0), Color(red: 0.15, green: 0.40, blue: 0.85))
+        case 15...16:  // afternoon
+            return (Color(red: 0.40, green: 0.60, blue: 0.95), Color(red: 0.20, green: 0.35, blue: 0.75))
+        case 17...18:  // sunset
+            return (Color(red: 1.0, green: 0.55, blue: 0.30), Color(red: 0.50, green: 0.25, blue: 0.60))
+        case 19:  // dusk
+            return (Color(red: 0.45, green: 0.30, blue: 0.65), Color(red: 0.15, green: 0.15, blue: 0.40))
+        case 20...22:  // evening
+            return (Color(red: 0.18, green: 0.18, blue: 0.45), Color(red: 0.08, green: 0.08, blue: 0.25))
+        default:  // night (23, 0-4)
+            return (Color(red: 0.08, green: 0.08, blue: 0.22), Color(red: 0.03, green: 0.03, blue: 0.12))
+        }
     }
 }
 
